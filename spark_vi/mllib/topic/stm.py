@@ -1343,6 +1343,14 @@ def _spectral_method_converter(value):
     return value
 
 
+def _anchor_floor_converter(value):
+    value = TypeConverters.toString(value)
+    if value not in {"auto", "marginal", "docFreq"}:
+        raise ValueError(
+            f"spectralAnchorFloor must be 'auto', 'marginal' or 'docFreq', got {value!r}")
+    return value
+
+
 def _gamma_prior_converter(value):
     value = TypeConverters.toString(value)
     if value not in {"pooled", "ridge"}:
@@ -1363,6 +1371,7 @@ _STM_DEFAULTS = dict(
     referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
     spectralInit=True, spectralMethod="auto", spectralMinDocFreq=5,
+    spectralAnchorFloor="auto",
     docGroupCol="",
 )
 
@@ -1522,8 +1531,18 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     spectralMinDocFreq = Param(
         Params._dummy(), "spectralMinDocFreq",
-        "document-frequency floor for anchor-word candidates (scalable init)",
+        "document-frequency floor for anchor-word candidates, where the anchor floor "
+        "is 'docFreq' (spectralAnchorFloor). 1 admits every word, as R's stm",
         typeConverter=TypeConverters.toInt)
+    spectralAnchorFloor = Param(
+        Params._dummy(), "spectralAnchorFloor",
+        "which words may be anchors of the spectral init: 'marginal' (words at least "
+        "as frequent as the average word), 'docFreq' (words in at least "
+        "spectralMinDocFreq documents; R's stm admits every word, which is docFreq "
+        "with spectralMinDocFreq=1 and, on a vocabulary pruned to words in 5 or more "
+        "documents, the default 5), or 'auto' (default: 'marginal' on the dense path, "
+        "'docFreq' on the scalable one). See docs/design/spectral-init.md",
+        typeConverter=_anchor_floor_converter)
     topicBlocks = Param(
         Params._dummy(), "topicBlocks",
         "gated topic layout (a TopicBlockPartition, or its to_dict as a dict or JSON "
@@ -1679,6 +1698,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         spectralMethod: str = "auto",
         spectralD: int | None = None,
         spectralMinDocFreq: int = 5,
+        spectralAnchorFloor: str = "auto",
         spectralScale: float | None = None,
         topicBlocks=None,
         docGroupCol: str = "",
@@ -1876,21 +1896,33 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
                 8.0 * vocab_size * vocab_size / 1e9)
 
         data_summary = None
+        anchor_floor = g("spectralAnchorFloor")
+        if anchor_floor == "auto":
+            anchor_floor = ("docFreq" if resolved_spectral_method == "scalable"
+                            else "marginal")
         if g("spectralInit") and resume_path is None:
             eff_partition = model._effective_partition()
             if resolved_spectral_method == "scalable":
                 from spark_vi.models.topic.spectral_init_scalable import (
                     scalable_spectral_init_beta,
                 )
+                # The scalable path always applies the document-frequency floor;
+                # 'marginal' adds the mean-marginal floor on top of it.
+                floor_kw = ({"marginal_floor": "all"} if anchor_floor == "marginal"
+                            else {})
                 beta0 = scalable_spectral_init_beta(
                     rdd, eff_partition, vocab_size,
                     d=self._get_or_none("spectralD"),
                     seed=seed or 0,
                     min_doc_freq=int(g("spectralMinDocFreq")),
+                    **floor_kw,
                 )
             else:
                 from spark_vi.models.topic.spectral_init import spectral_init_beta
-                beta0 = spectral_init_beta(rdd.collect(), eff_partition, vocab_size)
+                floor_kw = ({"min_doc_freq": int(g("spectralMinDocFreq"))}
+                            if anchor_floor == "docFreq" else {})
+                beta0 = spectral_init_beta(rdd.collect(), eff_partition, vocab_size,
+                                           **floor_kw)
             # The corpus's token count sets the initialization's scale (n_tokens / K
             # pseudo-counts per topic), so the first E-step reads beta0 as it is,
             # as R's stm uses its spectral start. spectralScale overrides it.
@@ -1923,6 +1955,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "spectral_init": bool(g("spectralInit")),
             "spectral_method": resolved_spectral_method,
             "spectral_method_requested": requested_method,
+            "spectral_anchor_floor": anchor_floor,
             "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
             "sigma_init": float(model.sigma_init),
             "gamma_prior": model.gamma_prior,
