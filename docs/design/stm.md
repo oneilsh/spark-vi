@@ -20,7 +20,7 @@ $$\beta_k \sim \mathrm{Dir}(\eta), \qquad \eta_d \sim \mathcal{N}(\Gamma^\top x_
 
 then tokens as in LDA. Covariates act on topic prevalence through $\Gamma$ ($P \times
 K$); $\beta$ stays shared and Dirichlet-conjugate. Content covariates (a
-covariate-dependent $\beta$, SAGE-style) are not implemented. `OnlineSTM` is a sibling
+covariate-dependent $\beta$, SAGE-style) are not supported; see below. `OnlineSTM` is a sibling
 of `OnlineLDA`, not a superset: an intercept-only STM still pays the per-document
 optimization, so LDA remains the model for covariate-free fits.
 
@@ -128,6 +128,32 @@ estimate does, so the longer a full-batch fit runs the sharper its topics get. R
 tolerance of $10^{-5}$ (R's `emtol`) instead of $10^{-4}$, it takes 81 iterations
 instead of 26 and its median topic entropy falls from 8.66 to 8.32 bits (R: 9.00),
 moving from JSD 0.226 to R to 0.305 (#9).
+
+**Content covariates (SAGE) are not supported.** R's `stm` also lets a covariate
+change the topics themselves (`content = ~ x`): each topic's word distribution
+becomes $\beta_{k,a} \propto \exp(m + \kappa^{(t)}_k + \kappa^{(c)}_a +
+\kappa^{(i)}_{ak})$ for covariate level $a$ (SAGE; Eisenstein, Ahmed and Xing, 2011),
+fitted with sparsity-inducing priors on the $\kappa$ deviations. spark-vi implements
+prevalence covariates only, for three reasons:
+
+- **No conjugate update.** SAGE's $\beta$ is log-linear in the $\kappa$, so there is no
+  Dirichlet posterior for it and no natural-gradient step: R fits the $\kappa$ by a
+  penalized multinomial (Poisson) regression over the whole vocabulary at every
+  M-step, a point estimate. spark-vi's topics are a variational Dirichlet updated by a
+  natural-gradient step (the Dirichlet-vs-point-estimate note above), the update the
+  stochastic and distributed engines are built on.
+- **Scale.** The regression has $V \times (K + A + KA)$ coefficients for $A$ levels,
+  refitted at every M-step along an L1 penalty path with an information criterion
+  choosing the penalty (`glmnet` in R). At the vocabulary sizes spark-vi targets
+  (tens of thousands of terms, hundreds of topics) that would dominate a fit, and
+  neither engine distributes such a regression.
+- **State.** The E-step needs each document's level-specific $\beta$, and the
+  sufficient statistics split by level; the minibatch blend would have to apply to the
+  $\kappa$, which have no natural-parameter form.
+
+A content effect can be approximated by fitting a model per level and matching the
+topics; a prevalence covariate changes how much each level uses each topic, not the
+topics.
 
 **Convergence.** A full-batch fit stops when the relative change of the ELBO falls
 below $10^{-4}$ (`VIConfig.convergence_tol`); a minibatch fit runs `maxIter` steps. R

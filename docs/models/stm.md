@@ -40,7 +40,7 @@ z_{dn} \sim \mathrm{Cat}(\theta_d), \qquad w_{dn} \sim \mathrm{Cat}(\beta_{z_{dn
 
 \(\Gamma\) (\(P \times K\)) carries the covariate effects on prevalence and \(\Sigma\)
 the topic correlations. The topics \(\beta\) are shared by all documents (prevalence
-covariates only; content covariates are not implemented). The last topic is a reference
+covariates only; content covariates are [not supported](#content-covariates-are-not-supported)). The last topic is a reference
 with \(\eta_{d,K-1} = 0\), as in R's `stm`, which removes the softmax's translation
 freedom, so its column of \(\Gamma\) is 0 and the other columns are log-odds relative
 to it. (Before 0.2.0 the reference was topic 0; a model saved then keeps it.)
@@ -200,6 +200,21 @@ topics as a point estimate moves spark-vi's full-batch fit from divergence 0.233
 R's to 0.201. Run much longer (to R's convergence tolerance), the Dirichlet's topics
 keep sharpening a little, which is why spark-vi keeps its own tolerance. The
 [design note](../design/stm.md) has the details.
+
+## Content covariates are not supported
+
+R's `stm` also takes content covariates (`content = ~ x`), which change the topics
+themselves: each level of the covariate gets its own version of every topic, through
+the SAGE model, where a topic's word distribution is log-linear in the covariate with
+sparse deviations. spark-vi implements prevalence covariates only. SAGE's topics have
+no conjugate Dirichlet and no natural-gradient update (R refits them by a penalized
+regression over the whole vocabulary at every M-step), the regression grows with the
+vocabulary times topics times levels, and the E-step and the minibatch update would
+need level-specific topics and statistics; the [STM design
+note](../design/stm.md) has the details. To see how a covariate changes the words of
+a topic, fit one model per level and match the topics (as the benchmark's
+`compare.py` matches two fits); a prevalence covariate only changes how much each
+level uses each topic.
 
 Design: the [STM](../design/stm.md) and [STM covariates](../design/stm-covariates.md)
 design notes; spectral initialization in [spectral init](../design/spectral-init.md).
