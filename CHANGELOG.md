@@ -45,6 +45,8 @@ change is listed here.
   `concentration_recovery`).
 
 ### Added
+- `OnlineHDPEstimator(caviWarmupExit=...)` exposes `OnlineHDP`'s `cavi_warmup_exit`
+  (the reference implementation's stopping rule), default False (#2).
 - `OnlineLDAModel` and `OnlineHDPModel` implement `logLikelihood` and `logPerplexity`
   (they raised `NotImplementedError`): the model's variational bound on the scored
   documents with the global parameters fixed, and its negative per token, as in
