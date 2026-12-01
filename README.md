@@ -2,11 +2,12 @@
 
 [![tests](https://github.com/oneilsh/spark-vi/actions/workflows/tests.yml/badge.svg)](https://github.com/oneilsh/spark-vi/actions/workflows/tests.yml)
 [![docs](https://github.com/oneilsh/spark-vi/actions/workflows/docs.yml/badge.svg)](https://oneilsh.github.io/spark-vi/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24720788.svg)](https://doi.org/10.5281/zenodo.24720788)
 
 **Stochastic variational inference on Spark, with an in-memory engine under the same
 model contract.**
 
-> **Under active development.** This is a pre-release (0.2.0.dev0): the API may change
+> **Under active development.** This is a pre-release (0.2.0.dev1): the API may change
 > before 0.2.0, and some models are still being validated against reference
 > implementations (see the model pages). It is not yet on PyPI; install from this
 > repository.
