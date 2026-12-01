@@ -15,7 +15,8 @@ proportions (correlation and slope against the reference's). Variants: `legacy`
 free covariance Sigma (estimate_sigma_diagonal; OnlineSTM's default since 0.2.0, so
 `+cov` only makes it explicit), `+unit` for the unit-diagonal correlation (the default
 before), `+pin<c>` for Sigma's diagonal pinned at c, `+legacyrepair` for the Hessian
-repair before 2026-12-01.
+repair before 2026-12-01, `+siginit<c>` for Sigma starting at c I, `+ridge` for the
+least-squares Gamma M-step, `+ref_first` for topic 0 as the reference.
 """
 from __future__ import annotations
 
@@ -123,6 +124,12 @@ def fit(out: Path, K: int, variants: list[str]) -> None:
         for p in parts:
             if p.startswith("pin"):
                 kw["sigma_diagonal_pin"] = float(p[3:])
+            if p.startswith("siginit"):
+                kw["sigma_init"] = float(p[7:])
+        if "ridge" in parts:
+            kw["gamma_prior"] = "ridge"
+        if "ref_first" in parts:
+            kw["reference_index"] = 0
         ds = {"spectral_beta": beta0}
         if parts[0] == "corpus":
             ds["n_tokens"] = tokens
