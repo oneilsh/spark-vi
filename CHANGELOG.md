@@ -73,6 +73,13 @@ change is listed here.
   with `LocalRunner` and no Spark.
 
 ### Changed
+- `LocalRunner` fits that fork (`processes > 1`) take turns within a process. Two
+  such fits in two threads could hang a worker (about 1 run in 20): a fork while the
+  other thread was inside NumPy / BLAS copied its held locks into the child. The BLAS
+  thread limit for forked workers is now set in the parent and inherited.
+- On Python 3.12 and later, spark-vi depends on `setuptools`: pyspark 3.5's
+  `pyspark.ml` imports `distutils`, which Python 3.12 removed, so MLlib stages failed
+  in Spark's Python workers without it.
 - `OnlineHDP`'s E-step read the topics as Dirichlet(η + λ), counting η twice (the
   update already adds η to λ). It now reads Dirichlet(λ). Fitted values change,
   slightly for used topics, and unused topics now relax to Dir(η) rather than
