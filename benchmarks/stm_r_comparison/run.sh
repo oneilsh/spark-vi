@@ -83,3 +83,15 @@ cmp "$R/sparkvi-i7-default.npz" --candidate "$R/sparkvi-i7-default-seed1.npz" \
     --label i7-seed0-vs-seed1
 python "$HERE/synthetic.py" fit "$OUT/s1" 12 corpus+unit corpus | tee -a "$OUT/summary.md"
 python "$HERE/synthetic.py" fit "$OUT/s2" 20 corpus+unit corpus | tee -a "$OUT/summary.md"
+
+# ---- 2026-12-01 (#9): R's starting Sigma, Gamma prior, reference topic, optimizer cap
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+d corpus base siginit1 ridge ref_first siginit1+ridge+ref_first tight tol5
+cmp "$R" --label i9-default
+cmp "$R" --label i9-siginit1 --sigma-init 1
+cmp "$R" --label i9-ridge --gamma-prior ridge
+cmp "$R" --label i9-ref0 --reference-index 0
+cmp "$R" --label i9-full-batch --subsample 1.0 --iters 100
+python "$HERE/estep_check.py" "$R/sparkvi-i7-default.npz" 1000 | tee -a "$OUT/summary.md"
+python "$HERE/synthetic.py" fit "$OUT/s1" 12 corpus corpus+siginit1+ridge+ref_first | tee -a "$OUT/summary.md"
+python "$HERE/synthetic.py" fit "$OUT/s2" 20 corpus corpus+siginit1+ridge+ref_first | tee -a "$OUT/summary.md"

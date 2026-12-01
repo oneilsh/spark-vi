@@ -94,5 +94,7 @@ python benchmarks/stm_r_comparison/compare.py OUT/r_spectral --candidate OUT/r_l
   spectral initialization), compared with the R fit.
 - `synthetic.py`, `fit_r_synthetic.R`: corpora drawn from the STM itself, fitted by R
   and by spark-vi variants, scored against the truth and against R.
+- `estep_check.py`: how often the per-document optimizer's iteration cap and
+  tolerance bind at a fitted model.
 - `run.sh`: every run behind `results.md`.
 - `results.md`: the numbers, with versions and hardware.

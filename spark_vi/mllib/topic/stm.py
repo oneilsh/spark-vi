@@ -1453,8 +1453,8 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toInt)
     sigmaRidge = Param(
         Params._dummy(), "sigmaRidge",
-        "ridge added to X'X in the M-step's regression of the documents' modes on the "
-        "covariates (Gamma), for a well-conditioned solve. Despite the name, it does "
+        "ridge added to X'X in the least-squares regression of the documents' modes "
+        "on the covariates (Gamma) with gammaPrior='ridge'. Despite the name, it does "
         "not touch Sigma",
         typeConverter=TypeConverters.toFloat)
     minPairSupport = Param(

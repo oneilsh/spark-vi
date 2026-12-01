@@ -28,7 +28,20 @@ optimization, so LDA remains the model for covariate-free fits.
 non-conjugate.
 1. L-BFGS with an analytic gradient finds the MAP $\hat\eta_d$, cold-started at
    $\eta_d = 0$ on every outer iteration, so `local_update` stays stateless and any
-   document can be sampled into any minibatch.
+   document can be sampled into any minibatch. R's `stm` runs BFGS warm-started from
+   the document's previous solution, at most 500 iterations, relative tolerance
+   $\approx 1.5\times10^{-8}$. spark-vi uses the same cap (500; it was 50 before
+   0.2.0) and SciPy's L-BFGS-B, which stops on a relative reduction of
+   $\approx 2.2\times10^{-9}$ or a projected gradient below `lbfgs_tol` = $10^{-4}$.
+   At a fitted poliblog5k model the documents take a median 16 iterations (at most
+   35), and a gradient tolerance of $10^{-8}$ changes nothing (same iteration counts,
+   $\theta$ within $9\times10^{-6}$): the relative-reduction test is the one that
+   stops. The warm start is not matched: it needs each document's last solution, which
+   a stateless, sampled E-step does not keep (a minibatch revisits a document after
+   about $1/\text{subsamplingRate}$ steps, from different globals). Cold starts cost
+   iterations, not accuracy: a fit with a 500-iteration cap and gradient tolerance
+   $10^{-6}$ is identical to the default one
+   (`benchmarks/stm_r_comparison/results.md`, #9).
 2. The analytic Hessian of the negative log joint at $\hat\eta_d$ (prior precision
    plus the count-weighted $\mathrm{diag}(p) - pp^\top$ term) gives the Laplace
    covariance $\nu_d = H^{-1}$. L-BFGS's running inverse-Hessian approximation is not
@@ -52,9 +65,20 @@ diagonal dominance.
 
 **M-step: natural gradient for $\beta$, stochastic EM for $\Gamma$ and $\Sigma$.**
 - $\lambda$: the LDA natural-gradient step.
-- $\Gamma$: ridge regression on aggregated cross-products,
-  $\hat\Gamma = (X^\top X + \lambda_{\text{ridge}} I)^{-1} X^\top M$, then
-  $\Gamma \leftarrow (1-\rho)\Gamma + \rho\hat\Gamma$.
+- $\Gamma$: per topic, R's Bayesian linear regression of the documents' modes
+  $\hat\eta_{\cdot k}$ on the covariates (`gamma_prior="pooled"`, the default;
+  `vb.variational.reg` in R's `STMmu.R`): a mean-field variational posterior over the
+  coefficients, the noise precision and one precision shared by the coefficients,
+  with half-Cauchy hyperpriors, the first column (the intercept) unpenalized. The
+  shared precision is learned from how large the coefficients are, so weakly
+  identified columns (a spline basis, a many-level factor) are shrunk as much as the
+  data allow. It needs only $X^\top X$, $X^\top \hat\eta_{\cdot k}$,
+  $\hat\eta_{\cdot k}^\top\hat\eta_{\cdot k}$ and the document count, aggregated in
+  the E-step, so it is R's update exactly in full batch, and in minibatch it runs on
+  the corpus-scaled statistics. Then $\Gamma \leftarrow (1-\rho)\Gamma +
+  \rho\hat\Gamma$. `gamma_prior="ridge"` is least squares with `sigma_ridge` added to
+  $X^\top X$ (the update before 0.2.0). On poliblog5k (12 design columns, 5,000
+  documents) the two give the same fit to three decimals.
 - $\Sigma$: see below, blended the same way.
 
 $\Gamma$ and $\Sigma$ are hyperparameters of the prior, not natural parameters of a
@@ -62,18 +86,39 @@ variational distribution, so the blend is a stochastic approximation of the M-st
 (online EM; Cappé and Moulines, 2009), the same position the learned $\alpha$ has in
 [LDA](lda.md). Minibatch STM converges to a neighbourhood of the full-batch optimum.
 
+**Convergence.** A full-batch fit stops when the relative change of the ELBO falls
+below $10^{-4}$ (`VIConfig.convergence_tol`); a minibatch fit runs `maxIter` steps. R
+stops when the relative change of its bound falls below $10^{-5}$ (`emtol`). The
+bounds differ (spark-vi's includes the Dirichlet $q(\beta)$'s KL and reads
+$E[\log\beta]$), and so do the paths: on poliblog5k R stops after 20 iterations,
+spark-vi after 26 at $10^{-4}$ and after 81 at $10^{-5}$, by which point its topics have
+sharpened further (median entropy 8.32 bits against 8.66; R: 9.00) and it sits farther
+from R (JSD 0.305 against 0.226). The extra sharpening comes from reading the topics
+through the Dirichlet $q(\beta)$: read as a point estimate, as R reads them, a run that
+long stays at 8.56 bits and JSD 0.235 (PR #6). R's tolerance is therefore not adopted;
+the default stays $10^{-4}$.
+
 **Stabilizers.** Random initialization of the STM is fragile: depending on the initial
 $\Sigma$ it either collapses topics or lets $\Sigma$ grow without bound. Two
 measures address this, both necessary, and a third is available for gated fits:
 
 1. **Reference topic** (`reference_topic=True`, the default). The softmax is
    invariant to adding a constant to every $\eta_{dk}$, so the likelihood leaves the
-   level of $\eta$ free and only the prior pins it. Topic 0 has $\eta \equiv 0$ and
-   the other $K-1$ are optimized relative to it, as in the published CTM and STM.
-   Topic 0 is the first background topic, so it is allowed in every document. The
-   reduced gradient and Hessian are the free-by-free sub-blocks of the full ones.
-   $\Gamma$ and $\Sigma$ keep full shape; topic 0 is dropped from the prior-side
-   statistics, so its $\Gamma$ column solves to 0.
+   level of $\eta$ free and only the prior pins it. One topic has $\eta \equiv 0$
+   and the other $K-1$ are optimized relative to it, as in the published CTM and STM.
+   It is the last background topic (`reference_index` picks another background
+   topic): without gating, topic $K-1$, the spectral initialization's last anchor,
+   as R pins its topic $K$, the last anchor of its own. (Before 0.2.0 it was topic 0,
+   the first anchor; a model saved then records no index and keeps topic 0.) A
+   background topic is allowed in every document. The reduced gradient and Hessian
+   are the free-by-free sub-blocks of the full ones. $\Gamma$ and $\Sigma$ keep full
+   shape; the reference is dropped from the prior-side statistics, so its $\Gamma$
+   column solves to 0. Without gating and with a free covariance the model does not
+   depend on which topic is the reference (a linear change of coordinates of a
+   Gaussian), but the fit's path does a little: on poliblog5k, JSD to R 0.226 with
+   the last anchor, 0.229 with the first. $\Sigma$'s entries are variances of
+   $\eta_k$ relative to the reference, so they are only comparable between fits
+   with the same reference.
 2. **Spectral initialization** of $\beta$ ([spectral init](spectral-init.md)), at the
    scale an E-step produces: $\lambda_k = \eta + (N_{\text{tokens}}/K)\,\beta_{0k}$
    when the corpus size is known (`data_summary["n_tokens"]`, or `spectral_scale`).
@@ -102,6 +147,15 @@ correlation below and rescaled by the per-topic standard deviations, so the targ
 a valid covariance by construction; unsupported pairs, and a topic whose scatter has
 no variance, keep their current value. R's $\Sigma$ on poliblog5k is a fixed point of
 this M-step to 0.3% (`benchmarks/stm_r_comparison/results.md`).
+
+$\Sigma$ starts at R's $20 I$ under the free covariance (`sigma_init` unset), so the
+first E-step runs under R's weak starting prior; under the correlation-based models it
+starts at $I$ (their diagonal is 1, or $c$, from the first M-step on). In full batch
+the first M-step replaces the start, as in R; under minibatch SVI the start is blended
+out over the first tens of steps ($\rho_t \approx 0.13$ falling to $0.05$ at the
+example's settings), so it weighs for longer than in R. Measured on poliblog5k (#9):
+full batch, JSD to R 0.226 from $20 I$ and 0.224 from $I$, $\Sigma$'s diagonal median
+4.45 against 3.41 (R: 6.5); SVI, 0.210 against 0.222.
 
 The free covariance became the default once the Hessian repair above was fixed: the
 variance runaway that had motivated the unit diagonal (below) was, at least on
