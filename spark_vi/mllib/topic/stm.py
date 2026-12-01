@@ -1484,9 +1484,10 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
     spectralScale = Param(
         Params._dummy(), "spectralScale",
         "pseudo-counts per topic of the spectral initialization (lambda = eta + "
-        "spectralScale * beta0); the corpus's token count / k reads beta0 nearly as "
-        "it is in the first E-step. Unset = the model's legacy scale (beta0 * 100); "
-        "see OnlineSTM.initialize_global",
+        "spectralScale * beta0). Unset = the corpus's token count / k, which the "
+        "first E-step reads as beta0 itself, as R's stm uses its spectral start. "
+        "100 approximates the scale used before 0.2.0. See "
+        "OnlineSTM.initialize_global",
         typeConverter=TypeConverters.toFloat)
     spectralMinDocFreq = Param(
         Params._dummy(), "spectralMinDocFreq",
@@ -1841,7 +1842,11 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             else:
                 from spark_vi.models.topic.spectral_init import spectral_init_beta
                 beta0 = spectral_init_beta(rdd.collect(), eff_partition, vocab_size)
-            data_summary = {"spectral_beta": beta0}
+            # The corpus's token count sets the initialization's scale (n_tokens / K
+            # pseudo-counts per topic), so the first E-step reads beta0 as it is,
+            # as R's stm uses its spectral start. spectralScale overrides it.
+            n_tokens = float(rdd.map(lambda d: float(np.sum(d.counts))).sum())
+            data_summary = {"spectral_beta": beta0, "n_tokens": n_tokens}
 
         runner = VIRunner(model, config=config)
         try:

@@ -392,8 +392,9 @@ class TestEstimatorHardeningThreading:
         assert model.result.metadata["stm_hardening"]["spectral_init"] is True
 
     def test_spectral_scale_param_reaches_the_model(self, spark, monkeypatch):
-        """spectralScale (unset by default: the model's legacy beta0 * gamma_shape)
-        is passed to OnlineSTM, whose spectral start is then eta + scale * beta0."""
+        """spectralScale is passed to OnlineSTM, whose spectral start is then
+        eta + scale * beta0; unset, the estimator passes the corpus's token count, so
+        the start is eta + (tokens / K) * beta0."""
         import spark_vi.models.topic.spectral_init as si_mod
         from spark_vi.models.topic.stm import OnlineSTM
         from spark_vi.mllib.topic.stm import OnlineSTMEstimator
@@ -417,8 +418,11 @@ class TestEstimatorHardeningThreading:
                 covariateNames=["a", "b"], seed=0, spectralInit=True,
                 maxIter=1, subsamplingRate=1.0, spectralScale=scale)
             est.fit(self._toy_df(spark))
-        (_, lam_default), (eta, lam_scaled) = captured
-        np.testing.assert_allclose(lam_default, sentinel * 100.0)
+        (eta, lam_default), (_, lam_scaled) = captured
+        tokens = sum(float(np.sum(r["features"].toArray()))
+                     for r in self._toy_df(spark).collect())
+        # default: the corpus scale, tokens / K pseudo-counts per topic
+        np.testing.assert_allclose(lam_default, eta + sentinel * tokens / K)
         np.testing.assert_allclose(lam_scaled, eta + sentinel * 250.0)
 
     def test_spectral_init_off_forwards_no_seed(self, spark, monkeypatch):

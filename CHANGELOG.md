@@ -79,6 +79,12 @@ change is listed here.
   with `LocalRunner` and no Spark.
 
 ### Changed
+- `OnlineSTMEstimator` starts the variational topics at the spectral initialization
+  scaled to the corpus (tokens / K pseudo-counts per topic), as R's `stm` uses its
+  spectral start; it was 100 pseudo-counts, which the first E-step read as much
+  sparser topics. Fitted STM results change: on poliblog5k the topics move from a
+  median Jensen-Shannon divergence of 0.45 to R's to 0.19, and the covariate effects
+  from 0.30 to 0.71 of R's. `spectralScale=100` approximates the old start (#3).
 - `OnlineSTM`'s repair of an indefinite Laplace Hessian floors its eigenvalues at the
   prior precision's smallest eigenvalue (it used a tiny relative floor, which let a
   free Σ's variance run away). Unchanged under the default unit-diagonal Σ, where
