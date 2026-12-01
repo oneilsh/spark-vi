@@ -1,0 +1,64 @@
+[project]
+name = "spark-vi"
+version = "0.2.0.dev0"
+description = "Stochastic variational inference on Spark, with an in-memory engine under the same model contract"
+authors = [{name = "Shawn T. O'Neil"}]
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["variational inference", "stochastic variational inference", "spark",
+            "pyspark", "topic models", "LDA", "HDP", "structural topic model"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+# Declared ranges are the tested ranges (CI: pyspark 3.5 and the latest release; on
+# Python 3.13 only pyspark 4, since pyspark 3.5 does not support 3.13).
+dependencies = [
+    "pyspark>=3.5",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "threadpoolctl>=3.1",
+]
+
+[project.optional-dependencies]
+formula = ["formulaic>=1.0"]
+docs = ["mkdocs-material>=9.5", "mkdocstrings[python]>=0.26", "black>=24.0"]  # black: signature wrapping
+# what the examples under examples/ need beyond the package (datasets, vectorizing)
+examples = ["scikit-learn>=1.3", "pandas>=2.0", "rdata>=0.11"]
+dev = ["pytest>=7.0", "build>=1.0", "pandas>=2.0", "formulaic>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/oneilsh/spark-vi"
+Source = "https://github.com/oneilsh/spark-vi"
+Issues = "https://github.com/oneilsh/spark-vi/issues"
+Changelog = "https://github.com/oneilsh/spark-vi/blob/main/CHANGELOG.md"
+
+[tool.poetry]
+packages = [{include = "spark_vi"}]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+markers = [
+    "slow: integration tests (simulator data, local Spark, minutes-scale)",
+    "cluster: tests that require a real Spark cluster (manual only)",
+]
+addopts = "-m 'not slow and not cluster'"
+filterwarnings = [
+    "ignore::ResourceWarning",
+    "ignore:distutils Version classes are deprecated:DeprecationWarning",
+]

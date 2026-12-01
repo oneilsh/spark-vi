@@ -1,0 +1,109 @@
+# Changelog
+
+All notable changes to spark-vi. The project follows [semantic versioning](https://semver.org/):
+while the version is 0.x, a minor release may change the public API, and every such
+change is listed here.
+
+## [Unreleased]
+
+### Breaking
+- No backward compatibility for saved models. `OnlineLDAModel.load` /
+  `OnlineHDPModel.load` read only the new layout (`metadata/` + `result/`); a model
+  saved by an earlier version, and a `saveDir` checkpoint, are bare VIResult
+  directories: wrap one with `OnlineLDAModel(load_result(dir))` (Params at their
+  defaults). A model saved now does not load in earlier versions.
+- STM is an MLlib Estimator / Model pair (docs/design/stm-covariates.md): `StreamingSTM` and `STMModel` are
+  replaced by `OnlineSTMEstimator` and `OnlineSTMModel` (also exported from
+  `spark_vi.mllib`). The constructor keywords and `fit`'s keywords become camelCase
+  Params (`K` -> `k`, `features_col` -> `featuresCol`, `covariates_col` ->
+  `covariatesCol`, `covariate_names` -> `covariateNames`, `covariate_formula` ->
+  `covariateFormula`, `random_seed` -> `seed`, `max_iter` -> `maxIter`,
+  `subsampling_rate` -> `subsamplingRate`, `tau0` -> `learningOffset`, `kappa` ->
+  `learningDecay`, `topic_blocks` -> `topicBlocks`, `doc_group_col` -> `docGroupCol`,
+  and likewise every hardening and spectral-init option; `resume_from` ->
+  `resumeFrom`, `on_iteration` -> `setOnIteration`); defaults unchanged. The formula
+  reads the input DataFrame's columns; the separate `covariate_df` / `join_key` and
+  `_resolve_model_spec_from_pandas` are gone. The fitted model is `model.result`
+  (a VIResult) plus Params. Saved layout: `metadata/` + `result/` (+
+  `covariate_spec.json`); the old layout (`manifest.json` + `model_spec.pkl` +
+  `covariate_names.json` at the top) does not load.
+
+- A saved VIResult (and so a checkpoint, and a model's `result/`) keeps its arrays in
+  a fresh `params_<n_iterations>_<random>/` directory named by the manifest's
+  `params_dir`, locally as well as remotely; code that read `<dir>/params/*.npy`
+  directly should use `load_result` (docs/design/persistence.md). Directories in the old local layout
+  still load.
+
+### Removed
+- `spark_vi.mllib._common._PersistableModel` (internal; replaced by
+  `_ResultStagePersistence`).
+- The per-node supervised readout (`spark_vi.readout`, `spark_vi.mllib.readout`'s
+  `DagHeadsEstimator` / `DagHeadsModel`) and the exact ranking metrics
+  (`spark_vi.eval.metrics`) left the package; they belong to the application that
+  uses them. Models saved through MLlib persistence with those classes do not load.
+- The simulator-study helpers (`spark_vi.eval.topic.seed_panel`, the recovery parts of
+  `concentration_recovery`).
+
+### Added
+- `OnlineLDAModel` and `OnlineHDPModel` implement `logLikelihood` and `logPerplexity`
+  (they raised `NotImplementedError`): the model's variational bound on the scored
+  documents with the global parameters fixed, and its negative per token, as in
+  MLlib's LDA.
+- `OnlineSTMModel.transform`: each document's topic proportions (the gated mode of its
+  logistic-normal posterior) from its words and covariates; rows with a null
+  covariate get a null, an unseen categorical level fails the job. Also
+  `describeTopics`, `topicCorrelation`, `topicBlockPartition`, `encodeCovariates`.
+- A formula model saves its covariate spec as JSON (the formula and the schema-frame
+  it was fitted on) and rebuilds it on load; no pickle in any saved model.
+- The public API is what the public packages export in `__all__`
+  (`spark_vi.core`, `.models`, `.models.topic`, `.mllib`, `.dag`, `.eval.topic`,
+  `.io`, `.diagnostics`), pinned by a test. Newly exported: `OnlineSTM`,
+  `TopicBlockPartition`, `leaves_first_seeds`, `gate_open_seed_counts` (from
+  `spark_vi.models.topic`); `DagLayout`, `parse_dag`, `fit_node_set`,
+  `learn_node_set`, `count_support`, `count_support_spark`, `drop_nodes`, `NodeSet`,
+  `ParsedDag` (from `spark_vi.dag`); `heldout_split`, `support_fraction`,
+  `support_fraction_by_domain`, `doc_concentration` (from `spark_vi.eval.topic`).
+  Other submodules are internal.
+- `VIConfig.blas_threads` (default 1): the BLAS thread limit per E-step worker in both
+  engines, applied with `threadpoolctl` (a new dependency) and restored afterwards
+  (docs/design/blas-threads.md). Without it, workers sharing a machine can run several times slower.
+- `gate_open_seed_counts` accepts an in-memory list of documents as well as an RDD,
+  and `leaves_first_seeds` returns the `(open_seed, init_seed)` pair
+  `DagGatedOnlineLDA.set_gate_schedule` takes: a leaves-first DAG-gated fit can run
+  with `LocalRunner` and no Spark.
+
+### Changed
+- `OnlineLDAModel` and `OnlineHDPModel` use MLlib persistence (docs/design/mllib-stages.md): `save(path)`
+  writes `metadata/` (Params) and `result/` (the VIResult), refuses an existing path
+  (`write().overwrite().save(path)` replaces it), and the models work inside a saved
+  `PipelineModel`.
+- Params metadata is written and read by spark-vi's own code in MLlib's format
+  (`params_metadata_json`), no longer through pyspark private API; pyspark is declared
+  `>=3.5` with no upper bound.
+- The held-out split and predictive log-likelihood used by STM and `predictive_gain`
+  live in `spark_vi.eval.topic.heldout`.
+- `DagGatedLDAModel.transform` ships its scoring table (E[log β]) to the executors as a
+  memory-mapped `.npy` (`spark_vi.core.broadcast.ship_array`) instead of a broadcast:
+  one copy per executor rather than one per Python worker, and no pickled object near
+  the 2 GB cap. Scores are bit-identical.
+- `DagGatedLDAEstimator(engine="local")` computes the leaves-first seeds and the
+  empirical-Bayes α histogram from the documents it collected, not with further Spark
+  passes. Same results.
+- Saving is crash-safe in the same way everywhere (docs/design/persistence.md): arrays go into a fresh
+  directory, then the manifest is replaced atomically (`fs.replace_bytes`: temp file
+  and rename locally and on HDFS, a direct write on an object store). A crash
+  mid-save leaves the previous checkpoint loadable; before, a local crash during
+  the renames, or an HDFS crash during the manifest write, could leave it torn.
+- Packaging metadata is standard `[project]` (PEP 621): version 0.2.0, Python
+  `>=3.10` (3.13 with pyspark 4), extras `formula`, `docs`, `dev`.
+- A saved STM covariate spec stores a pandas string-typed column (pandas 3's default
+  `str`, or `string`) as `object`, so it rebuilds the same under pandas 2 and 3
+  (pandas 3 refused it before).
+- DAG node ids and term ids are strings; a non-string label raises `TypeError`.
+- `DagGatedLDA`: `topicConcentration` accepts one value per domain; a node block is
+  flat only when every domain of every one of its topics is flat
+  (`nodeStatistics` reports `supportFractionByDomain` and `dataMassByDomain`).
+
+## [0.1.0]
+
+The version the package has carried during development; never released.
