@@ -59,6 +59,7 @@ nav:
       - Spectral initialization: design/spectral-init.md
       - DAG-gated LDA: design/dag-gated.md
   - Changelog: changelog.md
+  - Review log: review-log.md
 
 markdown_extensions:
   - admonition
