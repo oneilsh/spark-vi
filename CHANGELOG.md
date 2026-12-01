@@ -45,6 +45,12 @@ change is listed here.
   `concentration_recovery`).
 
 ### Added
+- `OnlineSTMEstimator(spectralScale=...)` / `OnlineSTM(spectral_scale=...)`: start the
+  variational topics at the spectral initialization scaled to the corpus (about
+  tokens / K pseudo-counts per topic) instead of 100, so the first E-step reads the
+  initialization as it is. Unset keeps the previous start (#3).
+- `spectral_init_beta(min_doc_freq=...)`: an opt-in document-frequency floor for
+  anchor words on the dense path, instead of the mean-frequency floor (#3).
 - `OnlineLDAModel` and `OnlineHDPModel` implement `logLikelihood` and `logPerplexity`
   (they raised `NotImplementedError`): the model's variational bound on the scored
   documents with the global parameters fixed, and its negative per token, as in
@@ -73,6 +79,10 @@ change is listed here.
   with `LocalRunner` and no Spark.
 
 ### Changed
+- `OnlineSTM`'s repair of an indefinite Laplace Hessian floors its eigenvalues at the
+  prior precision's smallest eigenvalue (it used a tiny relative floor, which let a
+  free Σ's variance run away). Unchanged under the default unit-diagonal Σ, where
+  it never triggered (#3).
 - `LocalRunner` fits that fork (`processes > 1`) take turns within a process. Two
   such fits in two threads could hang a worker (about 1 run in 20): a fork while the
   other thread was inside NumPy / BLAS copied its held locks into the child. The BLAS

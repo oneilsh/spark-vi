@@ -391,6 +391,36 @@ class TestEstimatorHardeningThreading:
         assert np.allclose(ds["spectral_beta"], sentinel)
         assert model.result.metadata["stm_hardening"]["spectral_init"] is True
 
+    def test_spectral_scale_param_reaches_the_model(self, spark, monkeypatch):
+        """spectralScale (unset by default: the model's legacy beta0 * gamma_shape)
+        is passed to OnlineSTM, whose spectral start is then eta + scale * beta0."""
+        import spark_vi.models.topic.spectral_init as si_mod
+        from spark_vi.models.topic.stm import OnlineSTM
+        from spark_vi.mllib.topic.stm import OnlineSTMEstimator
+
+        K, V = 4, 8
+        sentinel = np.full((K, V), 1.0 / V)
+        monkeypatch.setattr(si_mod, "spectral_init_beta",
+                            lambda docs, partition, vocab_size: sentinel)
+        captured = []
+        orig_init = OnlineSTM.initialize_global
+
+        def spy_init(self, data_summary):
+            gp = orig_init(self, data_summary)
+            captured.append((self.eta, gp["lambda"]))
+            return gp
+
+        monkeypatch.setattr(OnlineSTM, "initialize_global", spy_init)
+        for scale in (None, 250.0):
+            est = OnlineSTMEstimator(
+                k=K, featuresCol="features", covariatesCol="covariates",
+                covariateNames=["a", "b"], seed=0, spectralInit=True,
+                maxIter=1, subsamplingRate=1.0, spectralScale=scale)
+            est.fit(self._toy_df(spark))
+        (_, lam_default), (eta, lam_scaled) = captured
+        np.testing.assert_allclose(lam_default, sentinel * 100.0)
+        np.testing.assert_allclose(lam_scaled, eta + sentinel * 250.0)
+
     def test_spectral_init_off_forwards_no_seed(self, spark, monkeypatch):
         """spectralInit off: initialize_global receives data_summary None
         (random-gamma init path), and the metadata records it off."""

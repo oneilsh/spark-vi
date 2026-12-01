@@ -1481,6 +1481,13 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         Params._dummy(), "spectralD",
         "projection dimension of the scalable spectral init; unset = about 1,000",
         typeConverter=TypeConverters.toInt)
+    spectralScale = Param(
+        Params._dummy(), "spectralScale",
+        "pseudo-counts per topic of the spectral initialization (lambda = eta + "
+        "spectralScale * beta0); the corpus's token count / k reads beta0 nearly as "
+        "it is in the first E-step. Unset = the model's legacy scale (beta0 * 100); "
+        "see OnlineSTM.initialize_global",
+        typeConverter=TypeConverters.toFloat)
     spectralMinDocFreq = Param(
         Params._dummy(), "spectralMinDocFreq",
         "document-frequency floor for anchor-word candidates (scalable init)",
@@ -1638,6 +1645,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         spectralMethod: str = "auto",
         spectralD: int | None = None,
         spectralMinDocFreq: int = 5,
+        spectralScale: float | None = None,
         topicBlocks=None,
         docGroupCol: str = "",
         # _PersistenceParams kwargs: they MUST appear here for kwarg construction
@@ -1747,6 +1755,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             estimate_global_scale=bool(g("estimateGlobalScale")),
             global_scale_step_cap=float(g("globalScaleStepCap")),
             sigma_diagonal_pin=float(g("sigmaDiagonalPin")),
+            spectral_scale=self._get_or_none("spectralScale"),
         )
         rate = float(g("subsamplingRate"))
         config = VIConfig(
