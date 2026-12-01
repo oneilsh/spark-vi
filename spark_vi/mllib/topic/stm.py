@@ -1454,7 +1454,8 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         Params._dummy(), "estimateSigmaDiagonal",
         "estimate Sigma as a free covariance, as R's stm does (default); False = a "
         "unit-diagonal correlation. Left unset, it gives way to estimateGlobalScale "
-        "or a sigmaDiagonalPin other than 1 (docs/design/stm.md)",
+        "or a sigmaDiagonalPin other than 1, and a gated fit (topicBlocks) uses "
+        "the unit-diagonal correlation (docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateGlobalScale = Param(
         Params._dummy(), "estimateGlobalScale",
@@ -1718,13 +1719,15 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         """The Σ model's switch as the fit uses it. A free covariance is the default
         (estimateSigmaDiagonal=True, as R's stm); left unset, it gives way to the
         correlation-based models a user asks for (estimateGlobalScale, or a
-        sigmaDiagonalPin other than 1). Set explicitly, it is used as it is, and
-        OnlineSTM rejects a conflicting combination."""
+        sigmaDiagonalPin other than 1), and a gated fit (topicBlocks) keeps the
+        unit-diagonal correlation (OnlineSTM's rule). Set explicitly, it is used as
+        it is, and OnlineSTM rejects a conflicting combination."""
         g = self.getOrDefault
         if self.isSet("estimateSigmaDiagonal"):
             return bool(g("estimateSigmaDiagonal"))
         return not (bool(g("estimateGlobalScale"))
-                    or float(g("sigmaDiagonalPin")) != 1.0)
+                    or float(g("sigmaDiagonalPin")) != 1.0
+                    or self._topic_block_partition() is not None)
 
     def _fit(self, dataset) -> "OnlineSTMModel":
         from pyspark import StorageLevel

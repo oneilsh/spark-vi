@@ -11,7 +11,10 @@ about, and uses that information while it finds the topics.
     [comparison with R](#compared-with-rs-stm) below lists where they differ. Since
     0.2.0 the spectral initialization enters at the corpus's scale, as R uses it:
     before, it entered as 100 pseudo-counts per topic, which gave sharper topics and
-    covariate effects about a third of R's size (#3).
+    covariate effects about a third of R's size (#3). Also since 0.2.0, \(\Sigma\) is
+    a free covariance by default, as in R; before, it was a correlation with unit
+    diagonal, which is now `estimateSigmaDiagonal=False` and the default of gated
+    fits only (#7).
 
 - **Model:** `spark_vi.models.topic.OnlineSTM`: Laplace-approximated E-step and a
   stochastic-EM M-step for \(\Gamma\) and \(\Sigma\), with optional topic-block gating
@@ -44,9 +47,11 @@ covariates only; content covariates are not implemented). Topic 0 is a reference
 Each document's \(\eta_d\) is fitted by L-BFGS to its posterior mode and given a
 Laplace (Gaussian) approximation there; the topics are updated by a natural-gradient
 step, as in online LDA, and \(\Gamma\), \(\Sigma\) by a damped regression on the
-documents' modes. The [STM design note](../design/stm.md) has the details and the
-stabilizers that make the fit reliable (the reference topic, spectral initialization,
-and a unit-diagonal \(\Sigma\)).
+documents' modes. \(\Sigma\) is estimated as a free covariance, as R's `stm` does; a
+correlation with unit diagonal (`estimateSigmaDiagonal=False`) is the stabilizer gated
+fits use by default. The [STM design note](../design/stm.md) has the details and
+the stabilizers that make the fit reliable (the reference topic and spectral
+initialization).
 
 ## Parameters
 
@@ -62,7 +67,8 @@ and a unit-diagonal \(\Sigma\)).
 | `categoricalCols`, `maxLevels` | auto, 10,000 | formula columns treated as factors, and their level cap |
 | `spectralInit`, `spectralMethod` | on, `auto` | anchor-word initialization of the topics ([spectral init](../design/spectral-init.md)) |
 | `referenceTopic` | on | pin topic 0's \(\eta\) at 0 |
-| `sigmaDiagonalPin`, `estimateGlobalScale`, `estimateSigmaDiagonal` | 1.0, off, off | how \(\Sigma\)'s diagonal is set: pinned (default), one estimated scale, or estimated per topic |
+| `estimateSigmaDiagonal` | on (off with `topicBlocks`) | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal, the default of gated fits |
+| `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
 | `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated |
 | `lbfgsMaxIter`, `lbfgsTol` | 50, 1e-4 | the per-document optimization |
 | `topicBlocks`, `docGroupCol` | none | gated topic blocks per document group |

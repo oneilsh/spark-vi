@@ -155,7 +155,7 @@ def test_reference_gamma_column_zero_and_sigma_diagonal_pinned():
     V, K = 30, 4
     docs = _toy_docs(rng, V=V, D=60, doc_len=20, K_blocks=K)
     m = OnlineSTM(K=K, vocab_size=V, P=1, sigma_init=3.0,
-                  random_seed=1, reference_topic=True)
+                  random_seed=1, reference_topic=True, estimate_sigma_diagonal=False)
     gp = m.initialize_global(None)
     for _ in range(8):
         gp = m.update_global(gp, m.local_update(docs, gp), learning_rate=1.0)

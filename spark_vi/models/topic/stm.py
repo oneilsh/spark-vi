@@ -485,12 +485,13 @@ class OnlineSTM(VIModel):
     The Σ model is one of four (update_global; docs/design/stm.md):
 
     - a free covariance, R's estimator (``estimate_sigma_diagonal=True``; the
-      default, which ``None`` resolves to unless one of the next two is asked for);
+      default, which ``None`` resolves to unless one of the next two is asked for
+      or the fit is gated, ``topic_blocks``);
     - one pooled scale c of Σ = c·R, R a unit-diagonal correlation
       (``estimate_global_scale=True``);
     - Σ = c·R with c given (``sigma_diagonal_pin=c``, c != 1);
     - the unit-diagonal correlation, Σ = R (``estimate_sigma_diagonal=False``), the
-      default before 0.2.0, kept as the stabilizer for gated fits.
+      default before 0.2.0, and still the default of a gated fit.
     """
 
     def __init__(
@@ -563,11 +564,14 @@ class OnlineSTM(VIModel):
         # The Σ model. A free covariance (estimate_sigma_diagonal) is the default, as
         # in R's stm (opt.sigma at its default sigma.prior = 0): None resolves to it
         # unless the caller asked for one of the correlation-based models (a pooled
-        # global scale, or a diagonal pinned at c != 1). False is the unit-diagonal
-        # correlation (docs/design/stm.md).
+        # global scale, or a diagonal pinned at c != 1), or the fit is gated
+        # (topic_blocks), where the unit-diagonal correlation stays the default
+        # stabilizer until gated fits are re-measured with the free covariance.
+        # False is the unit-diagonal correlation (docs/design/stm.md).
         if estimate_sigma_diagonal is None:
             estimate_sigma_diagonal = not (
-                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0)
+                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0
+                or topic_blocks is not None)
         self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         self.global_scale_step_cap = float(global_scale_step_cap)
         # Pin Sigma_ii to this constant generative scale c (Sigma = c*R, R the
