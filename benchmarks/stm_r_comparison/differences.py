@@ -15,7 +15,10 @@ OUT/r_spectral as compare.py does. `<scale>` is the spectral start:
 `<toggles>` is `base` or a '+'-joined set of:
 
   cov          Sigma a free covariance (estimate_sigma_diagonal; = R's opt.sigma at
-               its default sigma.prior = 0)
+               its default sigma.prior = 0). OnlineSTM's default since 0.2.0, so
+               `cov` only makes it explicit; the rows of results.md before then
+               without `cov` ran the unit diagonal
+  unit         Sigma the unit-diagonal correlation (estimate_sigma_diagonal=False)
   pin6.5       Sigma = 6.5 R (the diagonal pinned at the median of R's)
   siginit20    the first E-step under Sigma = 20 I (R's spectral init)
   point        the E-step reads the topics as a point estimate, log(lambda / sum
@@ -148,6 +151,8 @@ def main(r_dir: Path, scale: str, runs: list[str]) -> None:
             stm_mod._spd_inverse = r_repair
         if "cov" in t:
             kw["estimate_sigma_diagonal"] = True
+        if "unit" in t:
+            kw["estimate_sigma_diagonal"] = False
         if "pin6.5" in t:
             kw["sigma_diagonal_pin"] = 6.5
         if "siginit20" in t:

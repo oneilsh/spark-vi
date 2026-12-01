@@ -12,8 +12,10 @@ the corpus and the truth to OUT. `fit` fits spark-vi full batch (`LocalRunner`, 
 JSD (base 2), and the OLS effect of the binary covariate b on each topic's document
 proportions (correlation and slope against the reference's). Variants: `legacy`
 (lambda = 100 beta0) or `corpus` (lambda = eta + tokens / K beta0), with `+cov` for a
-free covariance Sigma (estimate_sigma_diagonal), `+pin<c>` for Sigma's diagonal pinned
-at c, `+legacyrepair` for the Hessian repair before 2026-12-01.
+free covariance Sigma (estimate_sigma_diagonal; OnlineSTM's default since 0.2.0, so
+`+cov` only makes it explicit), `+unit` for the unit-diagonal correlation (the default
+before), `+pin<c>` for Sigma's diagonal pinned at c, `+legacyrepair` for the Hessian
+repair before 2026-12-01.
 """
 from __future__ import annotations
 
@@ -116,6 +118,8 @@ def fit(out: Path, K: int, variants: list[str]) -> None:
             stm_mod._spd_inverse = lambda H, prior_precision=None: _SPD(H)
         if "cov" in parts:
             kw["estimate_sigma_diagonal"] = True
+        if "unit" in parts:
+            kw["estimate_sigma_diagonal"] = False
         for p in parts:
             if p.startswith("pin"):
                 kw["sigma_diagonal_pin"] = float(p[3:])

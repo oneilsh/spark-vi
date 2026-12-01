@@ -79,6 +79,17 @@ change is listed here.
   with `LocalRunner` and no Spark.
 
 ### Changed
+- STM: Σ is a free covariance by default, as in R's `stm` (`opt.sigma` at its
+  default `sigma.prior = 0`): `OnlineSTMEstimator(estimateSigmaDiagonal=True)`, and
+  `OnlineSTM(estimate_sigma_diagonal=None)` resolves to it. Before, Σ was a
+  correlation with unit diagonal, which is now `estimateSigmaDiagonal=False`. Left
+  unset, the default gives way to `estimateGlobalScale` or a `sigmaDiagonalPin`
+  other than 1, and a gated fit (`topicBlocks`) keeps the unit diagonal. Fitted
+  ungated STM results change: on poliblog5k the topics are nearly the same (median
+  matched JSD to R 0.185, against 0.187) and Σ's diagonal median is 3.2 (R's: 6.5);
+  on a planted corpus whose true Σ has diagonal 4 the covariate effects are
+  recovered at slope 0.97 against the truth, 0.61 under the unit diagonal. The
+  `stm_hardening` metadata records the Σ model the fit used (#7).
 - `OnlineSTMEstimator` starts the variational topics at the spectral initialization
   scaled to the corpus (tokens / K pseudo-counts per topic), as R's `stm` uses its
   spectral start; it was 100 pseudo-counts, which the first E-step read as much
@@ -87,7 +98,7 @@ change is listed here.
   from 0.30 to 0.71 of R's. `spectralScale=100` approximates the old start (#3).
 - `OnlineSTM`'s repair of an indefinite Laplace Hessian floors its eigenvalues at the
   prior precision's smallest eigenvalue (it used a tiny relative floor, which let a
-  free Σ's variance run away). Unchanged under the default unit-diagonal Σ, where
+  free Σ's variance run away). Unchanged under the unit-diagonal Σ, where
   it never triggered (#3).
 - `LocalRunner` fits that fork (`processes > 1`) take turns within a process. Two
   such fits in two threads could hang a worker (about 1 run in 20): a fork while the

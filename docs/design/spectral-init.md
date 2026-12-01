@@ -74,8 +74,9 @@ boundary.
 - Fits with $V$ below the threshold run the exact path. Measured on a clinical corpus
   with a smaller vocabulary, the scalable path recovered the same 40 topics as the
   dense one, at NPMI $+0.166$ against $+0.173$. Under a free-variance $\Sigma$ one
-  dominant topic's variance escaped on the scalable path; under the unit-diagonal
-  $\Sigma$ that cannot happen.
+  dominant topic's variance escaped on the scalable path, with the Hessian repair
+  since replaced ([STM](stm.md)); under the unit-diagonal $\Sigma$ that cannot
+  happen. Not re-measured with the new repair.
 - Quality at very large $V$, where `"auto"` routes to the scalable path, has not been
   validated on real data; the threshold may move when it is.
 - **Against R's `stm`.** R's spectral init differs in three details: it admits any
