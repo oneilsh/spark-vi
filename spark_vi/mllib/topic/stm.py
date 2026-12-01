@@ -1343,6 +1343,13 @@ def _spectral_method_converter(value):
     return value
 
 
+def _gamma_prior_converter(value):
+    value = TypeConverters.toString(value)
+    if value not in {"pooled", "ridge"}:
+        raise ValueError(f"gammaPrior must be 'pooled' or 'ridge', got {value!r}")
+    return value
+
+
 # Param defaults, shared by the Estimator, the Model and their __init__ signatures.
 # The SVI schedule defaults (learningOffset 64, learningDecay 0.7, subsamplingRate
 # 0.2, maxIter 20) are the STM fit's own, not MLlib LDA's.
@@ -1351,7 +1358,7 @@ _STM_DEFAULTS = dict(
     topicDistributionCol="topicDistribution",
     covariatesCol="covariates", covariateFormula="", maxLevels=10_000,
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
-    sigmaInit=1.0, sigmaRidge=1e-6, minPairSupport=1,
+    sigmaRidge=1e-6, minPairSupport=1, gammaPrior="pooled",
     lbfgsMaxIter=50, lbfgsTol=1e-4,
     referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
@@ -1427,8 +1434,23 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     sigmaInit = Param(
         Params._dummy(), "sigmaInit",
-        "initial diagonal of the topic covariance Sigma",
+        "initial diagonal of the topic covariance Sigma. Unset = 20 under the free "
+        "covariance (R's stm starts Sigma at 20 I), 1 under the correlation-based "
+        "Sigma models (before 0.2.0 the default was 1 throughout)",
         typeConverter=TypeConverters.toFloat)
+    gammaPrior = Param(
+        Params._dummy(), "gammaPrior",
+        "the M-step for Gamma: 'pooled' (default; R's stm: per topic, a Bayesian "
+        "linear regression with a learned shared precision of the coefficients, "
+        "the first covariate column, the intercept, unpenalized) or 'ridge' "
+        "(least squares with sigmaRidge added to X'X, the method before 0.2.0)",
+        typeConverter=_gamma_prior_converter)
+    referenceTopicIndex = Param(
+        Params._dummy(), "referenceTopicIndex",
+        "the topic held at eta = 0 with referenceTopic; must be a background topic. "
+        "Unset = the last background topic (k - 1 without topicBlocks), as R's stm "
+        "pins its last topic; it was topic 0 before 0.2.0",
+        typeConverter=TypeConverters.toInt)
     sigmaRidge = Param(
         Params._dummy(), "sigmaRidge",
         "ridge added to X'X in the M-step's regression of the documents' modes on the "
@@ -1450,7 +1472,8 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     referenceTopic = Param(
         Params._dummy(), "referenceTopic",
-        "pin topic 0's eta at 0 (removes softmax's translation degeneracy; docs/design/stm.md)",
+        "pin one topic's eta at 0 (referenceTopicIndex; removes softmax's translation "
+        "degeneracy; docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateSigmaDiagonal = Param(
         Params._dummy(), "estimateSigmaDiagonal",
@@ -1638,8 +1661,10 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         learningOffset: float = 64.0,
         learningDecay: float = 0.7,
         subsamplingRate: float = 0.2,
-        sigmaInit: float = 1.0,
+        sigmaInit: float | None = None,
         sigmaRidge: float = 1e-6,
+        gammaPrior: str = "pooled",
+        referenceTopicIndex: int | None = None,
         minPairSupport: int = 1,
         lbfgsMaxIter: int = 50,
         lbfgsTol: float = 1e-4,
@@ -1767,7 +1792,9 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
 
         model = OnlineSTM(
             K=int(g("k")), vocab_size=vocab_size, P=len(names),
-            sigma_init=g("sigmaInit"), sigma_ridge=g("sigmaRidge"),
+            sigma_init=self._get_or_none("sigmaInit"), sigma_ridge=g("sigmaRidge"),
+            gamma_prior=g("gammaPrior"),
+            reference_index=self._get_or_none("referenceTopicIndex"),
             min_pair_support=int(g("minPairSupport")),
             lbfgs_max_iter=g("lbfgsMaxIter"), lbfgs_tol=g("lbfgsTol"),
             random_seed=seed, topic_blocks=partition,
@@ -1895,6 +1922,9 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "spectral_method": resolved_spectral_method,
             "spectral_method_requested": requested_method,
             "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
+            "sigma_init": float(model.sigma_init),
+            "gamma_prior": model.gamma_prior,
+            "reference_index": model._reference_index(),
             "estimate_global_scale": bool(g("estimateGlobalScale")),
             "global_scale_step_cap": float(g("globalScaleStepCap")),
             "sigma_diagonal_pin": float(g("sigmaDiagonalPin")),
@@ -2074,8 +2104,17 @@ class OnlineSTMModel(_OnlineSTMParams, _ResultStagePersistence, Model):
             cov_col = g("covariatesCol")
         # The reference pin is a property of the fit: read it from the result's
         # provenance when present (a wrapped bare VIResult has Params at defaults).
-        hardening = (self._result.metadata or {}).get("stm_hardening") or {}
+        metadata = self._result.metadata or {}
+        hardening = metadata.get("stm_hardening") or {}
         reference_on = bool(hardening.get("reference_topic", g("referenceTopic")))
+        if not reference_on:
+            reference = None
+        elif "reference_index" in hardening:
+            reference = hardening["reference_index"]
+        elif "reference_index" in metadata:          # a bare VIResult (checkpoint)
+            reference = metadata["reference_index"]
+        else:                                         # a fit from before 0.2.0
+            reference = 0
 
         sc = dataset.sparkSession.sparkContext
         eb_token = ship_array(sc, expElogbeta, "stm_expElogbeta")
@@ -2085,7 +2124,7 @@ class OnlineSTMModel(_OnlineSTMParams, _ResultStagePersistence, Model):
         bcast = sc.broadcast({
             "Gamma": np.asarray(gp["Gamma"], dtype=np.float64),
             "part": part, "K": K, "spec": spec,
-            "reference": 0 if reference_on else None,
+            "reference": None if reference is None else int(reference),
             "lbfgs_max_iter": int(g("lbfgsMaxIter")), "lbfgs_tol": float(g("lbfgsTol")),
         })
 

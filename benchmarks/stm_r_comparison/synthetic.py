@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from compare import entropy_bits, jsd_matrix, ols_coef      # noqa: E402
-from differences import infer_theta                        # noqa: E402
+from differences import _sigma_median, infer_theta         # noqa: E402
 
 import spark_vi.models.topic.stm as stm_mod                # noqa: E402
 from spark_vi.core import LocalRunner, VIConfig            # noqa: E402
@@ -135,7 +135,7 @@ def fit(out: Path, K: int, variants: list[str]) -> None:
         beta = gp["lambda"] / gp["lambda"].sum(axis=1, keepdims=True)
         theta = infer_theta(model, gp, docs)
         print(f"| {var} | {cols(beta, theta)} | "
-              f"{np.median(np.diag(gp['Sigma'])[1:]):.2f} | {wall:.0f} |", flush=True)
+              f"{_sigma_median(model, gp):.2f} | {wall:.0f} |", flush=True)
 
 
 if __name__ == "__main__":

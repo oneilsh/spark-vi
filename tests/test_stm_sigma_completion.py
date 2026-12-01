@@ -30,6 +30,7 @@ def _make_target_stats(stm, S, N):
         "XtX": np.eye(P) * 100.0,
         "XtX_groups": np.zeros((0, P, P)),
         "XtMu": np.zeros((P, K)),
+        "MuSq": np.zeros(K),
         "residual_outer_stat": S,
         "n_pairs_stat": N,
         "n_docs_per_topic": np.full(K, float(N.max())),

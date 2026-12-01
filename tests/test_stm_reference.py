@@ -103,8 +103,17 @@ def test_reference_topic_requires_k_at_least_two():
 
 def test_reference_index_toggles():
     assert OnlineSTM(K=3, vocab_size=4, P=1, reference_topic=False)._reference_index() is None
-    assert OnlineSTM(K=3, vocab_size=4, P=1)._reference_index() == 0  # reference is now the default
-    assert OnlineSTM(K=3, vocab_size=4, P=1, reference_topic=True)._reference_index() == 0
+    # The default reference is the last background topic (R's stm pins topic K).
+    assert OnlineSTM(K=3, vocab_size=4, P=1)._reference_index() == 2
+    assert OnlineSTM(K=3, vocab_size=4, P=1, reference_topic=True)._reference_index() == 2
+    assert OnlineSTM(K=3, vocab_size=4, P=1, reference_index=0)._reference_index() == 0
+    from spark_vi.models.topic.partition import TopicBlockPartition
+    part = TopicBlockPartition("g", background_k=2, foreground=(("a", 2),))
+    assert OnlineSTM(K=4, vocab_size=4, P=1, topic_blocks=part)._reference_index() == 1
+    with pytest.raises(ValueError, match="background"):
+        OnlineSTM(K=4, vocab_size=4, P=1, topic_blocks=part, reference_index=3)
+    with pytest.raises(ValueError):
+        OnlineSTM(K=3, vocab_size=4, P=1, reference_topic=False, reference_index=0)
 
 
 def test_reference_not_in_allowed_raises():

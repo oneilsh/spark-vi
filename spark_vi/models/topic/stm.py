@@ -464,6 +464,73 @@ def _stm_doc_newton_polish(
     return eta_hat, n_accepted
 
 
+def _pooled_gamma(XtX, XtY, YtY, n, *, max_iter=1000, tol=1e-4, b0=1.0, d0=1.0):
+    """Γ's M-step as R's stm does it (``gamma.prior = "Pooled"``, the default):
+    per topic, variational Bayesian linear regression of the documents' MAP η̂_·k
+    on the covariates, with a hyperprior on the noise precision and on one shared
+    precision of the coefficients (``vb.variational.reg`` in ``STMmu.R``, after
+    Wand's mean-field linear models). Returns the (P, n_topics) posterior means.
+
+    Why this and not least squares: a design with many columns (a spline basis, a
+    factor with many levels) has coefficients the documents identify weakly; the
+    shared precision E[a] is learned from how large the coefficients are, so it
+    shrinks them toward 0 as much as the data say they can bear, instead of a fixed
+    ridge. The first column is not penalized: R builds the design with
+    ``model.matrix``, whose first column is the intercept, and so does a spark-vi
+    formula. (A design whose first column is not an intercept gets R's treatment
+    too: that column is the unpenalized one.)
+
+    The iteration only needs the sufficient statistics XᵀX, Xᵀy, yᵀy and n of
+    each topic, which is what lets it run on the aggregated (and, in minibatch
+    mode, corpus-scaled) statistics:
+
+        V   = (τ XᵀX + diag(0, E[a], ..., E[a]))⁻¹,  w = τ V Xᵀy
+        τ   = (1 + n)/2 / (½ (‖Xw − y‖² + tr(XᵀX V)) + b_a)       noise precision
+        b_a = 1 / (τ + b0)
+        E[a]= P / (2 d_a + ‖w_{1:}‖² + tr V_{1:,1:}),  d_a = 2 / (E[a] + d0)
+
+    with ‖Xw − y‖² = yᵀy − 2 wᵀXᵀy + wᵀXᵀXw, starting from τ = 1, E[a] = P, b_a = 1,
+    and stopping when Σ|w − w_old| ≤ tol (R's 1e-4) or after max_iter rounds (R's
+    1000, where R stops with an error; here the last iterate is kept). The constants
+    are R's (b0 = d0 = 1, which make the hyperpriors half-Cauchy). A topic seen in
+    no document gets Γ = 0.
+    """
+    XtX = np.asarray(XtX, dtype=np.float64)
+    P = XtX.shape[0]
+    out = np.zeros((P, XtY.shape[1]), dtype=np.float64)
+    pen = np.ones(P, dtype=np.float64)
+    pen[0] = 0.0                                   # the intercept is unpenalized
+    for k in range(XtY.shape[1]):
+        N = float(n[k])
+        if N <= 0:
+            continue
+        xty = XtY[:, k]
+        yty = float(YtY[k])
+        an = (1.0 + N) / 2.0
+        w = np.zeros(P, dtype=np.float64)
+        tau, cn, Ea, ba = 1.0, float(P), float(P), 1.0
+        for _ in range(int(max_iter)):
+            w_old = w
+            A = tau * XtX + np.diag(pen * Ea)
+            try:
+                V = np.linalg.inv(A)
+            except np.linalg.LinAlgError:          # only a degenerate X'X (no data)
+                V = np.linalg.pinv(A)
+            V = 0.5 * (V + V.T)
+            w = tau * (V @ xty)
+            sse = max(yty - 2.0 * float(w @ xty) + float(w @ XtX @ w), 0.0)
+            bn = 0.5 * (sse + float(np.sum(XtX * V))) + ba
+            tau = an / bn
+            ba = 1.0 / (tau + b0)
+            da = 2.0 / (Ea + d0)
+            dn = 2.0 * da + float(w[1:] @ w[1:]) + float(np.trace(V)) - float(V[0, 0])
+            Ea = cn / dn
+            if float(np.sum(np.abs(w - w_old))) <= tol:
+                break
+        out[:, k] = w
+    return out
+
+
 class OnlineSTM(VIModel):
     """Online STM (prevalence-only) fittable by VIRunner.
 
@@ -500,7 +567,7 @@ class OnlineSTM(VIModel):
         vocab_size: int,
         P: int,
         eta: float | None = None,
-        sigma_init: float = 1.0,
+        sigma_init: float | None = None,  # None: 20 under a free covariance (R's start), else 1
         sigma_ridge: float = 1e-6,
         min_pair_support: int = 1,
         lbfgs_max_iter: int = 50,
@@ -514,6 +581,9 @@ class OnlineSTM(VIModel):
         global_scale_step_cap: float = 1.2,
         sigma_diagonal_pin: float = 1.0,  # pin Sigma_ii to this constant scale c (Sigma = c*R); see below
         spectral_scale: float | None = None,  # pseudo-counts per topic of the spectral init; see initialize_global
+        gamma_prior: str = "pooled",  # Γ M-step: R's Bayesian regression ("pooled") or "ridge"
+        gamma_prior_max_iter: int = 1000,
+        reference_index: int | None = None,  # None: the last background topic (R pins topic K)
     ) -> None:
         if K < 1:
             raise ValueError(f"K must be >= 1, got {K}")
@@ -525,8 +595,13 @@ class OnlineSTM(VIModel):
             eta = 1.0 / K
         if eta <= 0:
             raise ValueError(f"eta must be > 0, got {eta}")
-        if sigma_init <= 0:
+        if sigma_init is not None and sigma_init <= 0:
             raise ValueError(f"sigma_init must be > 0, got {sigma_init}")
+        if gamma_prior not in ("pooled", "ridge"):
+            raise ValueError(f"gamma_prior must be 'pooled' or 'ridge', got {gamma_prior!r}")
+        if gamma_prior_max_iter < 1:
+            raise ValueError(
+                f"gamma_prior_max_iter must be >= 1, got {gamma_prior_max_iter}")
         if sigma_ridge < 0:
             raise ValueError(f"sigma_ridge must be >= 0, got {sigma_ridge}")
         if min_pair_support < 1:
@@ -550,7 +625,6 @@ class OnlineSTM(VIModel):
         self.V = int(vocab_size)
         self.P = int(P)
         self.eta = float(eta)
-        self.sigma_init = float(sigma_init)
         self.sigma_ridge = float(sigma_ridge)
         self.min_pair_support = int(min_pair_support)
         self.lbfgs_max_iter = int(lbfgs_max_iter)
@@ -573,6 +647,34 @@ class OnlineSTM(VIModel):
                 self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0
                 or topic_blocks is not None)
         self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
+        # Σ's start. R's stm starts Σ at 20·I (STMinit.R, every init type but LDA's)
+        # and estimates it freely; under the free covariance the default is R's.
+        # Under the correlation-based models Σ's diagonal is 1 (or c) after the
+        # first M-step, and a first E-step under 20·I there sends some fits to an
+        # optimum with near-uniform θ (benchmarks/stm_r_comparison/results.md), so
+        # their default start stays I.
+        if sigma_init is None:
+            sigma_init = 20.0 if self.estimate_sigma_diagonal else 1.0
+        self.sigma_init = float(sigma_init)
+        self.gamma_prior = str(gamma_prior)
+        self.gamma_prior_max_iter = int(gamma_prior_max_iter)
+        # The reference topic (η pinned at 0). R's stm pins topic K, the last
+        # anchor of its spectral init; here the last background topic, which is
+        # topic K-1 without gating (the spectral init lays its rows out in anchor
+        # order, so it is the last anchor, as in R) and is allowed in every document
+        # with gating. An explicit index must be a background topic.
+        self._reference = None
+        if self.reference_topic:
+            bg = self._effective_partition().background_indices()
+            ref = int(bg[-1]) if reference_index is None else int(reference_index)
+            if ref not in set(int(i) for i in bg):
+                raise ValueError(
+                    f"reference_index={reference_index} must be a background topic "
+                    f"(one of {[int(i) for i in bg]}): the reference must be allowed "
+                    "in every document")
+            self._reference = ref
+        elif reference_index is not None:
+            raise ValueError("reference_index needs reference_topic=True")
         self.global_scale_step_cap = float(global_scale_step_cap)
         # Pin Sigma_ii to this constant generative scale c (Sigma = c*R, R the
         # block-wise correlation, docs/design/stm.md); default 1.0 = the standard
@@ -608,15 +710,18 @@ class OnlineSTM(VIModel):
     def _reference_index(self) -> int | None:
         """Global topic id held at eta=0 when reference_topic is on, else None.
 
-        Topic 0 is always the first background topic (TopicBlockPartition lays
+        The reference must be a background topic (TopicBlockPartition lays
         background out first and enforces background_k >= 1), so it is in EVERY
         document's allowed set — the only place a single global reference can
-        live when Gamma/Sigma are shared across docs. softmax(eta) is invariant
+        live when Gamma/Sigma are shared across docs. By default it is the LAST
+        background topic: topic K-1 without gating, the last anchor of the
+        spectral init, as R's stm pins topic K (``reference_index`` picks
+        another; before 0.2.0 it was topic 0). softmax(eta) is invariant
         to adding a constant to all coordinates; pinning one to 0 removes that
         translation degeneracy, which otherwise lets eta drift to the
         softmax-saturation boundary and Sigma blow up.
         """
-        return 0 if self.reference_topic else None
+        return self._reference
 
     def initialize_global(self, data_summary: Any | None) -> dict[str, np.ndarray]:
         """Init λ; Γ = 0; Σ = sigma_init.
@@ -687,7 +792,8 @@ class OnlineSTM(VIModel):
 
     def get_metadata(self) -> dict[str, Any]:
         return {"K": self.K, "V": self.V, "P": self.P,
-                "min_pair_support": self.min_pair_support}
+                "min_pair_support": self.min_pair_support,
+                "reference_index": self._reference}
 
     def local_update(
         self,
@@ -739,6 +845,7 @@ class OnlineSTM(VIModel):
         XtX = np.zeros((P, P), dtype=np.float64)            # all-doc cross-product
         XtX_groups = np.zeros((G, P, P), dtype=np.float64)  # per-group cross-product
         XtMu = np.zeros((P, K), dtype=np.float64)
+        MuSq = np.zeros(K, dtype=np.float64)                # Σ_d η̂_dk², for the Γ prior
         residual_outer = np.zeros((K, K), dtype=np.float64)
         n_pairs = np.zeros((K, K), dtype=np.float64)
         n_docs_per_topic = np.zeros(K, dtype=np.float64)
@@ -788,6 +895,7 @@ class OnlineSTM(VIModel):
             af = allowed_free
             eta_allowed = eta_hat[af]
             XtMu[:, af] += np.outer(doc.x, eta_allowed)
+            MuSq[af] += eta_allowed * eta_allowed
             # resid is the dense over-`af` residual vector (length len(af)).
             resid = eta_allowed - (Gamma.T @ doc.x)[af]
             # Full residual outer-product scatter + the Laplace covariance ν_d
@@ -818,6 +926,7 @@ class OnlineSTM(VIModel):
             "XtX": XtX,
             "XtX_groups": XtX_groups,
             "XtMu": XtMu,
+            "MuSq": MuSq,
             "residual_outer_stat": residual_outer,
             "n_pairs_stat": n_pairs,
             "n_docs_per_topic": n_docs_per_topic,
@@ -835,7 +944,8 @@ class OnlineSTM(VIModel):
         """SVI on λ; ρ-blended closed-form M-step on Γ, Σ (docs/design/stm.md).
 
         λ:  λ_new = (1-ρ)·λ + ρ·(η + lambda_stats)        # natural-gradient SVI
-        Γ:  Γ̂ = (XᵀX + ridge·I)⁻¹ XᵀMu                    # ridge OLS on aggregated stats
+        Γ:  Γ̂_k = R's Bayesian regression of η̂_·k on X    # gamma_prior="pooled" (_pooled_gamma)
+               or (XᵀX + ridge·I)⁻¹ XᵀMu                  # gamma_prior="ridge"
             Γ_new = (1-ρ)·Γ + ρ·Γ̂                         # stochastic-EM ρ-blend
         Σ:  supported[i,j] = N_ij >= min_pair_support      # observed vs lazy-kept
             mle_ij          = S_ij / N_ij  on supported     # per-pair sample covariance
@@ -897,15 +1007,26 @@ class OnlineSTM(VIModel):
         # no-gating and all-groups-present paths are numerically identical to
         # before. This removes the rare-group decay-toward-(Γ=0, Σ=floor) bias
         # that minibatches missing the group would otherwise inflict.
+        MuSq = target_stats.get("MuSq")
+        if self.gamma_prior == "pooled" and MuSq is None:
+            raise ValueError("gamma_prior='pooled' needs the MuSq statistic "
+                             "(local_update provides it)")
+
+        def _solve(XtX_b, cols):
+            if self.gamma_prior == "ridge":
+                return np.linalg.solve(XtX_b + ridge_eye, XtMu[:, cols])
+            return _pooled_gamma(XtX_b, XtMu[:, cols], MuSq[cols],
+                                 n_docs_per_topic[cols],
+                                 max_iter=self.gamma_prior_max_iter)
+
         Gamma_target = Gamma.copy()
         bg = part.background_indices()
         if n_docs_per_topic[bg].any():                # background present this batch
-            Gamma_target[:, bg] = np.linalg.solve(XtX + ridge_eye, XtMu[:, bg])
+            Gamma_target[:, bg] = _solve(XtX, bg)
         for gi, g in enumerate(part.groups):
             cols = part.block_indices(g)
             if n_docs_per_topic[cols].any():          # this group present this batch
-                Gamma_target[:, cols] = np.linalg.solve(
-                    XtX_groups[gi] + ridge_eye, XtMu[:, cols])
+                Gamma_target[:, cols] = _solve(XtX_groups[gi], cols)
         new_Gamma = (1.0 - learning_rate) * Gamma + learning_rate * Gamma_target
 
         # Σ: block-wise unit-diagonal correlation M-step (no completion).
