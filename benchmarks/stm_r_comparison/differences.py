@@ -124,8 +124,13 @@ def _sigma_median(model, gp):
 
 
 def _theta_chunk(bounds):
+    from threadpoolctl import threadpool_limits
     m, gp, docs = _W["m"], _W["gp"], _W["docs"]
-    return np.array([m.infer_local(d, gp)["theta"] for d in docs[bounds[0]:bounds[1]]])
+    # One BLAS thread per worker, as LocalRunner's E-step: with the default (all
+    # cores per worker) the small per-document solves run tens of times slower.
+    with threadpool_limits(1):
+        return np.array([m.infer_local(d, gp)["theta"]
+                         for d in docs[bounds[0]:bounds[1]]])
 
 
 def infer_theta(model, gp, docs, procs=4):
