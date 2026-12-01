@@ -125,6 +125,12 @@ def fit_spark_vi(corpus, X, names, K, args, save_to: Path) -> dict:
         opts["estimateSigmaDiagonal"] = True
     if args.unit_diagonal:
         opts["estimateSigmaDiagonal"] = False
+    if args.sigma_init is not None:
+        opts["sigmaInit"] = args.sigma_init
+    if args.gamma_prior is not None:
+        opts["gammaPrior"] = args.gamma_prior
+    if args.reference_index is not None:
+        opts["referenceTopicIndex"] = args.reference_index
     scale = spectral_scale(args.spectral_scale, corpus, K)
     if scale is not None:
         opts["spectralScale"] = scale
@@ -178,6 +184,13 @@ def main(argv=None):
     ap.add_argument("--unit-diagonal", action="store_true",
                     help="estimateSigmaDiagonal=False: Sigma a unit-diagonal "
                          "correlation (the default before 0.2.0)")
+    ap.add_argument("--sigma-init", type=float, default=None,
+                    help="sigmaInit: Sigma's start (unset: 20 I under the free "
+                         "covariance, as R)")
+    ap.add_argument("--gamma-prior", default=None, choices=["pooled", "ridge"],
+                    help="gammaPrior (unset: 'pooled', R's)")
+    ap.add_argument("--reference-index", type=int, default=None,
+                    help="referenceTopicIndex (unset: the last topic, as R)")
     ap.add_argument("--spectral-scale", default=None,
                     help="spectralScale: 'corpus' (tokens / K), 'legacy' (100, the "
                          "scale before 0.2.0) or a number; default unset (the stage "
