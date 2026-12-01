@@ -45,6 +45,12 @@ change is listed here.
   `concentration_recovery`).
 
 ### Added
+- `OnlineSTMEstimator(spectralAnchorFloor=...)`: which terms may anchor the spectral
+  init, on either path: `marginal` (as frequent as the average term; the dense
+  default) or `docFreq` (in at least `spectralMinDocFreq` documents; the scalable
+  default, and R's rule at 1). `auto` (default) keeps each path's rule. The fit
+  records the floor it used. `scalable_spectral_init_beta(marginal_floor=...)` passes
+  the scalable path's mean-marginal option through (#8).
 - `OnlineSTMEstimator(gammaPrior=..., referenceTopicIndex=...)` and `OnlineSTM(gamma_prior=...,
   gamma_prior_max_iter=..., reference_index=...)` (#9).
 - `OnlineSTMEstimator(spectralScale=...)` / `OnlineSTM(spectral_scale=...)`: start the

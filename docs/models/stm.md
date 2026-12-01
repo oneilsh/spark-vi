@@ -67,6 +67,7 @@ initialization).
 | `covariateFormula` | empty | an R-style formula over the DataFrame's columns instead |
 | `categoricalCols`, `maxLevels` | auto, 10,000 | formula columns treated as factors, and their level cap |
 | `spectralInit`, `spectralMethod` | on, `auto` | anchor-word initialization of the topics ([spectral init](../design/spectral-init.md)) |
+| `spectralAnchorFloor`, `spectralMinDocFreq` | `auto`, 5 | which terms may be anchors: as frequent as the average term (`marginal`, the dense default) or in at least `spectralMinDocFreq` documents (`docFreq`; at 1, R's rule) |
 | `referenceTopic`, `referenceTopicIndex` | on, the last topic | pin one topic's \(\eta\) at 0: the last (background) topic, as R's `stm` |
 | `estimateSigmaDiagonal` | on (off with `topicBlocks`) | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal, the default of gated fits |
 | `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
@@ -173,8 +174,15 @@ far from unit scale: on a planted corpus whose true \(\Sigma\) has diagonal 4, t
 unit diagonal recovers the covariate effects at slope 0.61, the free covariance (now
 the default) at 0.97, as R does. The benchmark lists every difference between the two
 implementations and measures them one at a time; the largest remaining one is the
-spectral initialization's anchor candidates (with R's anchors, spark-vi's full-batch
-fit lands within divergence 0.027 of R's). The full numbers are in the benchmark's
+spectral initialization's anchor candidates. R admits every term; spark-vi's dense
+default admits terms at least as frequent as the average term. On poliblog5k, whose
+vocabulary is pruned to terms in 51 or more posts, R's rule
+(`spectralAnchorFloor="docFreq"`) picks R's anchors and the full-batch fit lands at
+divergence 0.020 from R's (0.226 with the default). On a vocabulary with rare terms R
+anchors topics on them: on 20 Newsgroups the default's topics were more coherent and
+predicted held-out posts better than both R's and those from R's rule, and on the
+tests' planted corpora R's rule recovers 0-2 of 14 planted topics against 14. The
+default is kept; take the option to reproduce R on a pruned vocabulary. The full numbers are in the benchmark's
 [`results.md`](https://github.com/oneilsh/spark-vi/blob/main/benchmarks/stm_r_comparison/results.md).
 
 Design: the [STM](../design/stm.md) and [STM covariates](../design/stm-covariates.md)
