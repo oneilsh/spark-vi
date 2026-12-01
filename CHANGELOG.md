@@ -51,6 +51,8 @@ change is listed here.
   initialization as it is. Unset keeps the previous start (#3).
 - `spectral_init_beta(min_doc_freq=...)`: an opt-in document-frequency floor for
   anchor words on the dense path, instead of the mean-frequency floor (#3).
+- `OnlineHDPEstimator(caviWarmupExit=...)` exposes `OnlineHDP`'s `cavi_warmup_exit`
+  (the reference implementation's stopping rule), default False (#2).
 - `OnlineLDAModel` and `OnlineHDPModel` implement `logLikelihood` and `logPerplexity`
   (they raised `NotImplementedError`): the model's variational bound on the scored
   documents with the global parameters fixed, and its negative per token, as in
