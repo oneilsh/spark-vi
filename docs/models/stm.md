@@ -145,36 +145,33 @@ those it lowers most.
 [`benchmarks/stm_r_comparison/`](https://github.com/oneilsh/spark-vi/tree/main/benchmarks/stm_r_comparison)
 fits R's `stm` 1.3.10 and spark-vi to poliblog5k with the same K, the same prevalence
 design and spectral initialization, and compares them. The two implementations do not
-run the same inference (R: batch variational EM to convergence, a freely estimated
-\(\Sigma\), a pooled prior on \(\Gamma\); spark-vi: stochastic variational inference,
-stochastic EM, \(\Sigma\) with unit diagonal), and topic models have many good optima,
-so the benchmark also measures how far apart two R fits land.
+run the same inference (R: batch variational EM to convergence; spark-vi: stochastic
+variational inference for the topics and stochastic EM for \(\Gamma\) and
+\(\Sigma\)), and topic models have many good optima, so the benchmark also measures
+how far apart two R fits land.
 
-With the example's settings, the stage's default fit lands farther from R than R's two
-fits land from each other. Started at the corpus's scale (`spectralScale` set to the
-token count over K), it lands closer:
+With the example's settings and the stage's defaults, spark-vi lands closer to R than
+R's two initializations land to each other:
 
-| | spark-vi default | spark-vi, `spectralScale` = tokens / K | R (spectral init) vs R (LDA init) |
-|---|---|---|---|
-| matched topics, median Jensen-Shannon divergence | 0.45 | 0.19 | 0.31 |
-| matched pairs with divergence below 0.2 | 1 of 20 | 12 of 20 | 7 of 20 |
-| rating effect on matched topics: correlation, slope | 0.63, 0.30 | 0.75, 0.71 | 0.76, 0.53 |
-| sign of the rating effect agrees, where R's is at least 0.01 | 9 of 11 | 10 of 11 | 9 of 11 |
-| wall time on 4 cores | 105-140 s vs R's 65 s | 100 s | |
+| | spark-vi (defaults) | spark-vi, unit-diagonal \(\Sigma\) | spark-vi before 0.2.0 | R (spectral init) vs R (LDA init) |
+|---|---|---|---|---|
+| matched topics, median Jensen-Shannon divergence | 0.185 | 0.187 | 0.45 | 0.31 |
+| matched pairs with divergence below 0.2 | 11 of 20 | 11 of 20 | 1 of 20 | 7 of 20 |
+| rating effect on matched topics: correlation, slope | 0.76, 0.70 | 0.76, 0.72 | 0.63, 0.30 | 0.76, 0.53 |
+| sign of the rating effect agrees, where R's is at least 0.01 | 11 of 11 | 11 of 11 | 9 of 11 | 9 of 11 |
+| wall time on 4 cores | 100-130 s vs R's 54 s | 96 s | 105-140 s | |
 
-The default starts the variational topics at 100 pseudo-counts per topic, which the
-first E-step reads as much sparser topics than the spectral initialization holds; the
-fit then settles where topics are sharper than R's, documents flatter, and rating
-effects a third of R's. `OnlineSTM` starts at the corpus's scale when it is given the
-corpus size, and the stage's `spectralScale` sets it; the stage's default is
-unchanged. The benchmark lists every difference between the two implementations and
-measures them one at a time. Two more matter: the spectral initialization's anchor
-candidates (with R's anchors, spark-vi's full-batch fit lands within divergence 0.027
-of R's, effect slope 0.95; the floor that excludes them is kept by default because it
-protects corpora with widespread noise words), and the model of \(\Sigma\): on a
-planted corpus whose true \(\Sigma\) has diagonal 4, the unit diagonal recovers the
-covariate effects at slope 0.61, a free covariance (`estimateSigmaDiagonal`) at 0.97,
-matching R. The full numbers are in the benchmark's
+The change before 0.2.0 that mattered most is the scale of the spectral start (#3):
+at 100 pseudo-counts per topic the first E-step read much sparser topics than the
+initialization holds, and the fit settled where topics are sharper than R's,
+documents flatter, and rating effects a third of R's. The model of \(\Sigma\)
+changes little on poliblog5k but matters where the documents' spread in \(\eta\) is
+far from unit scale: on a planted corpus whose true \(\Sigma\) has diagonal 4, the
+unit diagonal recovers the covariate effects at slope 0.61, the free covariance (now
+the default) at 0.97, as R does. The benchmark lists every difference between the two
+implementations and measures them one at a time; the largest remaining one is the
+spectral initialization's anchor candidates (with R's anchors, spark-vi's full-batch
+fit lands within divergence 0.027 of R's). The full numbers are in the benchmark's
 [`results.md`](https://github.com/oneilsh/spark-vi/blob/main/benchmarks/stm_r_comparison/results.md).
 
 Design: the [STM](../design/stm.md) and [STM covariates](../design/stm-covariates.md)

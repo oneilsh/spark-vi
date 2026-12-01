@@ -1,6 +1,52 @@
 # Results: spark-vi STM vs R `stm` on poliblog5k
 
-Two runs. The first (2026-11-30, [below](#2026-11-30-the-first-run-before-the-fixes))
+## 2026-12-01 (#7): Σ a free covariance by default
+
+`OnlineSTMEstimator` now estimates Σ as a free covariance, R's `opt.sigma`
+(`estimateSigmaDiagonal` defaults to on; a gated fit keeps the unit diagonal). Same
+machine and versions as below. All runs are the MLlib stage at the example's settings
+(60 SVI steps, `subsamplingRate` 0.25, `learningOffset` 16) unless stated, with every
+other Param at its default, so the spectral start is at the corpus scale (#3).
+
+| spark-vi run | fit s | matched JSD median (min-max) | pairs < 0.2 / < 0.3 | top-10 overlap | topic entropy (bits) | largest share | rating OLS corr | slope | signs agree (all / big) | Σ diag median |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `i7-default`: the new default (free covariance) | 101 | 0.185 (0.048-0.402) | 11 / 16 | 0.5 | 9.35 | 0.45 | 0.76 | 0.70 | 16/20, 11/11 | 3.24 |
+| `i7-default-seed1` | 130 | 0.182 (0.048-0.402) | 11 / 16 | 0.5 | 9.34 | 0.45 | 0.75 | 0.69 | 16/20, 11/11 | 3.18 |
+| `i7-unit-diagonal`: `estimateSigmaDiagonal=False` (the previous default) | 96 | 0.187 (0.050-0.381) | 11 / 16 | 0.5 | 9.39 | 0.41 | 0.76 | 0.72 | 16/20, 11/11 | 1 |
+| `i7-full-batch`: the default, full batch, 100 iterations | 166 | 0.233 (0.055-0.523) | 7 / 15 | 0.4 | 8.58 | 0.34 | 0.75 | 0.69 | 17/20, 11/11 | 3.50 |
+
+R (spectral): 20 EM iterations, 54 s; topic entropy 9.00 bits, largest share 0.37,
+Σ diagonal median 6.54. Calibration, rerun: R spectral vs R LDA-init, median JSD
+0.314, 7 / 9 pairs below 0.2 / 0.3, rating corr 0.76, slope 0.53 (unchanged);
+`i7-default` seed 0 vs seed 1, median JSD 0.004, slope 1.01.
+
+Planted corpora (`synthetic.py`, full batch, at most 60 iterations; "corpus" is
+`OnlineSTM` at its defaults with the corpus scale, "+unit" the unit diagonal):
+
+| corpus | fit | JSD to truth | effect corr | slope | JSD to R | slope (R) | largest share | Σ diag median | fit s |
+|---|---|---|---|---|---|---|---|---|---|
+| s1 (true Σ diagonal 4) | R `stm` | 0.019 | 1.00 | 0.99 | 0 | 1 | 0.49 | 4.52 | 19 |
+| s1 | corpus+unit | 0.035 | 0.78 | 0.61 | 0.035 | 0.63 | 0.37 | 1 | 254 |
+| s1 | **corpus** (default) | 0.014 | 1.00 | 0.97 | 0.008 | 0.99 | 0.48 | 4.95 | 28 |
+| s2 (true Σ diagonal 2) | R `stm` | 0.081 | 0.98 | 0.93 | 0 | 1 | 0.31 | 2.53 | 87 |
+| s2 | corpus+unit | 0.102 | 0.98 | 0.94 | 0.058 | 0.99 | 0.23 | 1 | 56 |
+| s2 | **corpus** (default) | 0.110 | 0.99 | 0.93 | 0.066 | 0.98 | 0.29 | 2.72 | 72 |
+
+What moved: on poliblog5k, nothing that matters (the free covariance and the unit
+diagonal land 0.185 and 0.187 from R, effect slopes 0.70 and 0.72): Σ's diagonal
+settles at 3.2 instead of 1 (R's: 6.5), and the documents are a little more
+concentrated (largest share 0.45 against 0.41; R's 0.37). Where the true Σ is far
+from unit scale (s1) the free covariance is what recovers the covariate effects:
+slope 0.97 against the truth, against 0.61, and it lands 0.008 from R. Where it is
+near unit scale (s2) the two are within noise of each other (JSD to R 0.066 against
+0.058, slopes 0.98 and 0.99), and the free covariance's documents are closer to R's
+in concentration (largest share 0.29 against 0.23; R's 0.31). Gated fits are
+not covered by R and keep the unit diagonal by default (docs/design/stm.md).
+
+Two R choices that interact with this one, R's starting Σ = 20 I and its prior on
+Γ, are #9's.
+
+Two runs below. The first (2026-11-30, [below](#2026-11-30-the-first-run-before-the-fixes))
 found spark-vi's default fit farther from R than R's two initializations are from each
 other, and traced it to the scale of the spectral initialization. The second
 (2026-12-01) lists every material difference between the two implementations, measures
