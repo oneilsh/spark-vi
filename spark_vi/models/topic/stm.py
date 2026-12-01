@@ -21,7 +21,8 @@ Per-doc inference is two-step Laplace (docs/design/stm.md):
 M-step:
     β:  natural-gradient SVI on λ                          # unchanged from LDA
     Γ:  ridge regression on aggregated XᵀX, Xᵀμ; ρ-blended # stochastic-EM
-    Σ:  full (K,K) sample covariance of residuals + ν_d scatter; ρ-blended
+    Σ:  full (K,K) sample covariance of residuals + ν_d scatter (R's opt.sigma;
+        the default), or its unit-diagonal correlation; ρ-blended
 
 References:
     Roberts, Stewart, Airoldi 2016. "A Model of Text for Experimentation in the
@@ -480,6 +481,16 @@ class OnlineSTM(VIModel):
     default) takes it from the corpus when ``data_summary`` carries
     ``"n_tokens"`` (the corpus's total token count: n_tokens / K per topic) and
     falls back to the legacy λ = β₀ · gamma_shape otherwise.
+
+    The Σ model is one of four (update_global; docs/design/stm.md):
+
+    - a free covariance, R's estimator (``estimate_sigma_diagonal=True``; the
+      default, which ``None`` resolves to unless one of the next two is asked for);
+    - one pooled scale c of Σ = c·R, R a unit-diagonal correlation
+      (``estimate_global_scale=True``);
+    - Σ = c·R with c given (``sigma_diagonal_pin=c``, c != 1);
+    - the unit-diagonal correlation, Σ = R (``estimate_sigma_diagonal=False``), the
+      default before 0.2.0, kept as the stabilizer for gated fits.
     """
 
     def __init__(
@@ -497,7 +508,7 @@ class OnlineSTM(VIModel):
         random_seed: int | None = None,
         topic_blocks=None,
         reference_topic: bool = True,  # default-on (validated); pass False for the legacy full-K path
-        estimate_sigma_diagonal: bool = False,
+        estimate_sigma_diagonal: bool | None = None,  # None: a free covariance unless another Σ model is asked for
         estimate_global_scale: bool = False,
         global_scale_step_cap: float = 1.2,
         sigma_diagonal_pin: float = 1.0,  # pin Sigma_ii to this constant scale c (Sigma = c*R); see below
@@ -548,8 +559,16 @@ class OnlineSTM(VIModel):
         self.random_seed = None if random_seed is None else int(random_seed)
         self.topic_blocks = topic_blocks
         self.reference_topic = bool(reference_topic)
-        self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         self.estimate_global_scale = bool(estimate_global_scale)
+        # The Σ model. A free covariance (estimate_sigma_diagonal) is the default, as
+        # in R's stm (opt.sigma at its default sigma.prior = 0): None resolves to it
+        # unless the caller asked for one of the correlation-based models (a pooled
+        # global scale, or a diagonal pinned at c != 1). False is the unit-diagonal
+        # correlation (docs/design/stm.md).
+        if estimate_sigma_diagonal is None:
+            estimate_sigma_diagonal = not (
+                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0)
+        self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         self.global_scale_step_cap = float(global_scale_step_cap)
         # Pin Sigma_ii to this constant generative scale c (Sigma = c*R, R the
         # block-wise correlation, docs/design/stm.md); default 1.0 = the standard
@@ -925,7 +944,13 @@ class OnlineSTM(VIModel):
             # so its diagonal blends toward 1, harmless (it is excluded from the
             # correlation export and its η is pinned).
             cov_target = R * np.outer(std, std)               # diag = diag_var on supported
-            Sigma_target = np.where(supported, cov_target, Sigma)   # lazy-keep unsupported
+            # A topic whose supported scatter carries no variance (only possible with
+            # an empty or artificial scatter: every document adds its SPD ν_d) gives
+            # no information on its row; lazy-keep it, as an unsupported pair, so
+            # Σ cannot be driven singular.
+            has_var = diag_var > 0.0
+            supported_cov = supported & has_var[:, None] & has_var[None, :]
+            Sigma_target = np.where(supported_cov, cov_target, Sigma)   # lazy-keep unsupported
             new_Sigma = (1.0 - learning_rate) * Sigma + learning_rate * Sigma_target
         elif self.estimate_global_scale:
             # A1 — single POOLED global softmax-temperature. Σ = τ²·R_unitcorr, one

@@ -107,7 +107,8 @@ def test_free_offdiagonal_gets_zero_precision_completion():
     """
     from spark_vi.models.topic.stm import OnlineSTM
     K, V, P = 3, 6, 1
-    m = OnlineSTM(K=K, vocab_size=V, P=P, reference_topic=False)
+    m = OnlineSTM(K=K, vocab_size=V, P=P, reference_topic=False,
+                  estimate_sigma_diagonal=False)
     gp = m.initialize_global(None)
     # SPD Sigma with a distinctive value at (0,1) = (1,0).
     Sigma0 = np.array([[2.0, 0.3, 0.0],

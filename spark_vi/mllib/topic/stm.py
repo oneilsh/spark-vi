@@ -1353,7 +1353,7 @@ _STM_DEFAULTS = dict(
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
     sigmaInit=1.0, sigmaRidge=1e-6, minPairSupport=1,
     lbfgsMaxIter=50, lbfgsTol=1e-4,
-    referenceTopic=True, estimateSigmaDiagonal=False, estimateGlobalScale=False,
+    referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
     spectralInit=True, spectralMethod="auto", spectralMinDocFreq=5,
     docGroupCol="",
@@ -1452,7 +1452,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toBoolean)
     estimateSigmaDiagonal = Param(
         Params._dummy(), "estimateSigmaDiagonal",
-        "estimate Sigma's diagonal instead of pinning it (docs/design/stm.md)",
+        "estimate Sigma as a free covariance, as R's stm does (default); False = a "
+        "unit-diagonal correlation. Left unset, it gives way to estimateGlobalScale "
+        "or a sigmaDiagonalPin other than 1 (docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateGlobalScale = Param(
         Params._dummy(), "estimateGlobalScale",
@@ -1464,8 +1466,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     sigmaDiagonalPin = Param(
         Params._dummy(), "sigmaDiagonalPin",
-        "constant generative scale c the diagonal is pinned to (Sigma = c * R); 1.0 = "
-        "the unit-diagonal pin. Exclusive with the two estimate* Params",
+        "constant generative scale c the diagonal is pinned to (Sigma = c * R), with "
+        "estimateSigmaDiagonal off; 1.0 with it off is the unit-diagonal correlation. "
+        "Exclusive with the two estimate* Params",
         typeConverter=TypeConverters.toFloat)
     spectralInit = Param(
         Params._dummy(), "spectralInit",
@@ -1638,7 +1641,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         lbfgsMaxIter: int = 50,
         lbfgsTol: float = 1e-4,
         referenceTopic: bool = True,
-        estimateSigmaDiagonal: bool = False,
+        estimateSigmaDiagonal: bool = True,
         estimateGlobalScale: bool = False,
         globalScaleStepCap: float = 1.2,
         sigmaDiagonalPin: float = 1.0,
@@ -1711,6 +1714,18 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         state = covariate_spec_state(formula, schema_pdf, names, categorical)
         return spec, list(names), variables, state
 
+    def _estimate_sigma_diagonal(self) -> bool:
+        """The Σ model's switch as the fit uses it. A free covariance is the default
+        (estimateSigmaDiagonal=True, as R's stm); left unset, it gives way to the
+        correlation-based models a user asks for (estimateGlobalScale, or a
+        sigmaDiagonalPin other than 1). Set explicitly, it is used as it is, and
+        OnlineSTM rejects a conflicting combination."""
+        g = self.getOrDefault
+        if self.isSet("estimateSigmaDiagonal"):
+            return bool(g("estimateSigmaDiagonal"))
+        return not (bool(g("estimateGlobalScale"))
+                    or float(g("sigmaDiagonalPin")) != 1.0)
+
     def _fit(self, dataset) -> "OnlineSTMModel":
         from pyspark import StorageLevel
 
@@ -1752,7 +1767,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             lbfgs_max_iter=g("lbfgsMaxIter"), lbfgs_tol=g("lbfgsTol"),
             random_seed=seed, topic_blocks=partition,
             reference_topic=bool(g("referenceTopic")),
-            estimate_sigma_diagonal=bool(g("estimateSigmaDiagonal")),
+            estimate_sigma_diagonal=self._estimate_sigma_diagonal(),
             estimate_global_scale=bool(g("estimateGlobalScale")),
             global_scale_step_cap=float(g("globalScaleStepCap")),
             sigma_diagonal_pin=float(g("sigmaDiagonalPin")),
@@ -1874,7 +1889,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "spectral_init": bool(g("spectralInit")),
             "spectral_method": resolved_spectral_method,
             "spectral_method_requested": requested_method,
-            "estimate_sigma_diagonal": bool(g("estimateSigmaDiagonal")),
+            "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
             "estimate_global_scale": bool(g("estimateGlobalScale")),
             "global_scale_step_cap": float(g("globalScaleStepCap")),
             "sigma_diagonal_pin": float(g("sigmaDiagonalPin")),

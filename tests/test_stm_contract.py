@@ -37,15 +37,11 @@ def test_canonical_collapse_update_global_matches_original_formulas():
     ridge = model.sigma_ridge * np.eye(P)
     Gamma_target = np.linalg.solve(stats["XtX"] + ridge, stats["XtMu"])
     exp_Gamma = 0.5 * gp0["Gamma"] + 0.5 * Gamma_target
-    # Block-wise unit-diagonal Σ M-step (no completion): per-pair MLE = scatter /
-    # support, standardized to a correlation, ρ-blended, diagonal pinned to 1.
-    # No-gating path: every pair is supported, so there is nothing to lazy-keep.
+    # Σ M-step, the default free covariance (R's opt.sigma): scatter / n_docs,
+    # ρ-blended. No-gating path: every pair is supported, so there is nothing to
+    # lazy-keep and the target is the sample covariance itself.
     mle = stats["residual_outer_stat"] / stats["n_pairs_stat"]
-    std = np.sqrt(np.diag(mle))
-    R = mle / np.outer(std, std)
-    blended = 0.5 * gp0["Sigma"] + 0.5 * R
-    exp_Sigma = blended.copy()
-    np.fill_diagonal(exp_Sigma, 1.0)
+    exp_Sigma = 0.5 * gp0["Sigma"] + 0.5 * mle
     target_lam = float(gp0["eta"]) + stats["lambda_stats"]
     exp_lam = 0.5 * gp0["lambda"] + 0.5 * target_lam
     # The None-path support must be uniformly n_docs (every topic pair allowed).
@@ -131,7 +127,9 @@ def test_present_group_block_updates_via_block_formula():
     K = part.K  # 3; foreground topic index 2
     docs = (_docs(rng, 6, V, P, lambda i: frozenset())
             + _docs(rng, 4, V, P, lambda i: frozenset({"rare"})))
-    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part)
+    # The unit-diagonal correlation (the gated stabilizer) is the Σ model pinned here.
+    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part,
+                      estimate_sigma_diagonal=False)
     gp = model.initialize_global(None)
     stats = model.local_update(docs, gp)
     assert stats["n_docs_per_topic"][2] == 4.0  # precondition: 'rare' present
@@ -324,7 +322,16 @@ class TestUpdateGlobal:
         np.testing.assert_allclose(gp_new["Gamma"], expected_Gamma)
 
     def test_sigma_sample_covariance(self):
+        # The default Σ model, a free covariance as R's opt.sigma: the per-pair
+        # MLE scatter / support itself (every pair supported here).
         m, gp, target = self._make_state_with_stats()
+        gp_new = m.update_global(gp, target, learning_rate=1.0)
+        mle = target["residual_outer_stat"] / target["n_pairs_stat"]
+        np.testing.assert_allclose(gp_new["Sigma"], mle)
+
+    def test_sigma_unit_diagonal_correlation(self):
+        m, gp, target = self._make_state_with_stats()
+        m.estimate_sigma_diagonal = False
         gp_new = m.update_global(gp, target, learning_rate=1.0)
         # Block-wise unit-diagonal M-step (no completion): per-pair MLE =
         # scatter / support, standardized to a correlation (every pair supported
@@ -341,11 +348,15 @@ class TestUpdateGlobal:
         unit-diagonal M-step (Task 1, no completion), zero observed scatter
         standardizes to a zero correlation (guarded divide-by-zero) and the
         diagonal is pinned to 1 exactly, so this degenerate case reduces to the
-        identity matrix -- trivially SPD without any completion/floor machinery."""
-        m, gp, target = self._make_state_with_stats()
-        target["residual_outer_stat"] = np.zeros((3, 3))
-        gp_new = m.update_global(gp, target, learning_rate=1.0)
-        assert np.all(np.linalg.eigvalsh(gp_new["Sigma"]) > 0)
+        identity matrix -- trivially SPD without any completion/floor machinery.
+        Under the default free covariance a topic whose scatter carries no variance
+        is lazy-kept at its current Σ, so the degenerate case keeps Σ = I."""
+        for free in (True, False):
+            m, gp, target = self._make_state_with_stats()
+            m.estimate_sigma_diagonal = free
+            target["residual_outer_stat"] = np.zeros((3, 3))
+            gp_new = m.update_global(gp, target, learning_rate=1.0)
+            assert np.all(np.linalg.eigvalsh(gp_new["Sigma"]) > 0)
 
 
 class TestComputeELBO:
