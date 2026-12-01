@@ -295,7 +295,9 @@ class TestEstimatorHardeningThreading:
             covariateNames=["a", "b"], seed=0, referenceTopic=True,
             maxIter=3, subsamplingRate=1.0)
         model = est.fit(self._toy_df(spark))
-        assert np.allclose(model.result.global_params["Gamma"][:, 0], 0.0)
+        ref = model.result.metadata["stm_hardening"]["reference_index"]
+        assert ref == 3                         # the last topic, as R's stm
+        assert np.allclose(model.result.global_params["Gamma"][:, ref], 0.0)
 
     def test_hardening_knobs_persisted_in_metadata(self, spark):
         from spark_vi.mllib.topic.stm import OnlineSTMEstimator
@@ -312,6 +314,9 @@ class TestEstimatorHardeningThreading:
             "spectral_method": "dense",
             "spectral_method_requested": "auto",
             "estimate_sigma_diagonal": True,
+            "sigma_init": 20.0,
+            "gamma_prior": "pooled",
+            "reference_index": 3,
             "estimate_global_scale": False,
             "global_scale_step_cap": 1.2,
             "sigma_diagonal_pin": 1.0,
@@ -338,12 +343,15 @@ class TestEstimatorHardeningThreading:
             "spectral_method": "dense",
             "spectral_method_requested": "auto",
             "estimate_sigma_diagonal": True,
+            "sigma_init": 20.0,
+            "gamma_prior": "pooled",
+            "reference_index": 3,
             "estimate_global_scale": False,
             "global_scale_step_cap": 1.2,
             "sigma_diagonal_pin": 1.0,
         }
-        # Default fit now pins the reference column to zero.
-        assert np.allclose(model.result.global_params["Gamma"][:, 0], 0.0)
+        # Default fit now pins the reference column (the last topic) to zero.
+        assert np.allclose(model.result.global_params["Gamma"][:, 3], 0.0)
 
     def test_spectral_init_seed_reaches_initialize_global(self, spark, monkeypatch):
         """spectralInit=True computes a spectral_beta seed from the collected

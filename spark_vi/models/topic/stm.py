@@ -251,7 +251,7 @@ def _stm_doc_inference(
     Gamma: np.ndarray,
     Sigma_inv_allowed: np.ndarray,
     x: np.ndarray,
-    max_iter: int = 50,
+    max_iter: int = 500,
     tol: float = 1e-4,
     allowed: np.ndarray | None = None,
     reference: int | None = None,
@@ -570,7 +570,7 @@ class OnlineSTM(VIModel):
         sigma_init: float | None = None,  # None: 20 under a free covariance (R's start), else 1
         sigma_ridge: float = 1e-6,
         min_pair_support: int = 1,
-        lbfgs_max_iter: int = 50,
+        lbfgs_max_iter: int = 500,
         lbfgs_tol: float = 1e-4,
         gamma_shape: float = 100.0,
         random_seed: int | None = None,

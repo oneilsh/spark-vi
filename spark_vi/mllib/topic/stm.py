@@ -227,7 +227,7 @@ def _welford_variance(n, M2, *, reference=None):
 
 def corpus_eta_variance_gated(
     docs, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None,
 ):
     """Driver-side (in-memory) empirical per-topic variance of document η
     (the logistic-normal generative concentration scale): for each doc, runs
@@ -291,7 +291,7 @@ def corpus_eta_variance_gated(
 
 def corpus_eta_variance_gated_rdd(
     doc_rdd, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, depth=2,
 ):
     """Distributed empirical per-topic variance of document η (the logistic-
     normal generative concentration scale). For each STMDocument, runs the same
@@ -400,7 +400,7 @@ def _gated_mode_theta(eta_hat: np.ndarray, allowed: np.ndarray, K: int) -> np.nd
 
 def corpus_concentration_stm(
     docs, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, n_bins=50,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, n_bins=50,
 ) -> dict:
     """Per-document topic-concentration summary (mode-based) for a gated STM.
 
@@ -450,7 +450,7 @@ def corpus_concentration_stm(
 
 def corpus_concentration_stm_rdd(
     doc_rdd, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, n_bins=50, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, n_bins=50, depth=2,
 ) -> dict:
     """Distributed per-document topic-concentration summary (mode-based) for a
     gated STM. For each STMDocument, runs the same per-doc Laplace E-step as
@@ -529,7 +529,7 @@ def corpus_concentration_stm_rdd(
 def corpus_theta_gated_rdd(
     doc_rdd, global_params, partition, *,
     reference=None, scale=1.0, sample_cap=200_000, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
 ) -> np.ndarray:
     """Per-document gated MAP theta over the corpus, at the fitted Sigma, as an
     (N_sampled, K) array collected to the driver for histogramming.
@@ -684,7 +684,7 @@ def _pool_scale(n, M2, nu_sum, nu_count, *, reference):
 def corpus_eta_scale_gated(
     docs, global_params, partition, *,
     reference=None, max_iter=15, tol=0.02,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
     _return_trace=False, _return_totals=False,
 ):
     """Driver-side (in-memory) iterated pooled generative-variance scale c for
@@ -781,7 +781,7 @@ def corpus_eta_scale_gated_rdd(
     doc_rdd, global_params, partition, *,
     reference=None, max_iter=15, tol=0.02,
     sample_fraction=None, sample_seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, depth=2,
 ):
     """Distributed iterated pooled generative-variance scale c for the STM
     generative covariance Sigma_gen = c*R, with beta and R FROZEN (see
@@ -908,7 +908,7 @@ def corpus_eta_scale_gated_rdd(
 def corpus_heldout_scale_sweep_gated(
     docs, global_params, partition, *, c_grid,
     holdout_frac=0.3, reference=None, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
 ) -> dict:
     """Driver-side (in-memory) held-out predictive-LL sweep over the STM
     generative covariance scale c, for a GATED fit.
@@ -1012,7 +1012,7 @@ def corpus_heldout_scale_sweep_gated(
 def corpus_heldout_scale_sweep_gated_rdd(
     doc_rdd, global_params, partition, *, c_grid,
     holdout_frac=0.3, reference=None, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, depth=2,
 ) -> dict:
     """Distributed held-out predictive-LL sweep over the STM generative
     covariance scale c, for a GATED fit (see ``corpus_heldout_scale_sweep_gated``
@@ -1359,7 +1359,7 @@ _STM_DEFAULTS = dict(
     covariatesCol="covariates", covariateFormula="", maxLevels=10_000,
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
     sigmaRidge=1e-6, minPairSupport=1, gammaPrior="pooled",
-    lbfgsMaxIter=50, lbfgsTol=1e-4,
+    lbfgsMaxIter=500, lbfgsTol=1e-4,
     referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
     spectralInit=True, spectralMethod="auto", spectralMinDocFreq=5,
@@ -1464,7 +1464,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toInt)
     lbfgsMaxIter = Param(
         Params._dummy(), "lbfgsMaxIter",
-        "max L-BFGS iterations of the per-document Laplace E-step (fit and transform)",
+        "max L-BFGS iterations of the per-document Laplace E-step (fit and transform); "
+        "500, R's cap (50 before 0.2.0). Rarely binding: L-BFGS-B usually stops on its "
+        "relative-reduction test first (docs/design/stm.md)",
         typeConverter=TypeConverters.toInt)
     lbfgsTol = Param(
         Params._dummy(), "lbfgsTol",
@@ -1666,7 +1668,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         gammaPrior: str = "pooled",
         referenceTopicIndex: int | None = None,
         minPairSupport: int = 1,
-        lbfgsMaxIter: int = 50,
+        lbfgsMaxIter: int = 500,
         lbfgsTol: float = 1e-4,
         referenceTopic: bool = True,
         estimateSigmaDiagonal: bool = True,

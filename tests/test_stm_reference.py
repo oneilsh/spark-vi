@@ -168,10 +168,12 @@ def test_reference_gamma_column_zero_and_sigma_diagonal_pinned():
     gp = m.initialize_global(None)
     for _ in range(8):
         gp = m.update_global(gp, m.local_update(docs, gp), learning_rate=1.0)
-    assert np.allclose(gp["Gamma"][:, 0], 0.0)
+    ref = m._reference_index()                  # the last topic (R pins topic K)
+    assert ref == K - 1
+    assert np.allclose(gp["Gamma"][:, ref], 0.0)
     # Unit-diagonal M-step pins Σ_ii = 1 for every topic (incl. the reference),
     # so the reference diagonal is 1 regardless of sigma_init=3.0.
-    assert gp["Sigma"][0, 0] == 1.0
+    assert gp["Sigma"][ref, ref] == 1.0
 
 
 @pytest.mark.slow
@@ -251,5 +253,5 @@ def test_reference_gated_infer_local_pins_reference():
     for _ in range(10):
         gp = m.update_global(gp, m.local_update(docs, gp), learning_rate=0.5)
     out = m.infer_local(docs[0], gp)
-    assert out["eta"][0] == 0.0
+    assert out["eta"][m._reference_index()] == 0.0
     assert abs(float(out["theta"].sum()) - 1.0) < 1e-12
