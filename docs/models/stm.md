@@ -185,5 +185,21 @@ tests' planted corpora R's rule recovers 0-2 of 14 planted topics against 14. Th
 default is kept; take the option to reproduce R on a pruned vocabulary. The full numbers are in the benchmark's
 [`results.md`](https://github.com/oneilsh/spark-vi/blob/main/benchmarks/stm_r_comparison/results.md).
 
+**Topics: a Dirichlet, not a point estimate.** R's `stm` keeps the topics \(\beta\) as
+a point estimate (the normalized expected word counts, without content covariates)
+and its E-step reads \(\log\beta\). That follows from its content-covariate model
+(SAGE), in which \(\beta\) is log-linear in the covariates and has no conjugate
+Dirichlet, so R fits it as a point estimate throughout. spark-vi keeps the variational
+Dirichlet \(q(\beta_k) = \mathrm{Dir}(\lambda_k)\) and reads
+\(E[\log\beta]\): it carries each topic's uncertainty and smoothing into the E-step,
+it is the standard choice without SAGE, and it is the same machinery as spark-vi's
+other topic models. With the spectral start at the corpus's scale the two behave
+almost the same: R's fitted topics are a fixed point of spark-vi's updates (started
+there, spark-vi stays within divergence 0.008, effect slope 0.97), and reading the
+topics as a point estimate moves spark-vi's full-batch fit from divergence 0.233 to
+R's to 0.201. Run much longer (to R's convergence tolerance), the Dirichlet's topics
+keep sharpening a little, which is why spark-vi keeps its own tolerance. The
+[design note](../design/stm.md) has the details.
+
 Design: the [STM](../design/stm.md) and [STM covariates](../design/stm-covariates.md)
 design notes; spectral initialization in [spectral init](../design/spectral-init.md).

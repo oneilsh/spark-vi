@@ -86,6 +86,49 @@ variational distribution, so the blend is a stochastic approximation of the M-st
 (online EM; Cappé and Moulines, 2009), the same position the learned $\alpha$ has in
 [LDA](lda.md). Minibatch STM converges to a neighbourhood of the full-batch optimum.
 
+**Topics: a Dirichlet $q(\beta)$, not a point estimate.** R's `stm` keeps $\beta$ as a
+point estimate throughout and its E-step reads $\log\beta$; spark-vi keeps the
+variational Dirichlet $q(\beta_k) = \mathrm{Dir}(\lambda_k)$, $\lambda = \eta +$
+expected counts with a symmetric prior $\eta = 1/K$, and its E-step reads
+$E[\log\beta_{kw}] = \psi(\lambda_{kw}) - \psi(\sum_w \lambda_{kw})$.
+
+R's choice follows from its content model. With content covariates (SAGE; Eisenstein,
+Ahmed and Xing, 2011) a topic's word distribution is log-linear in the covariates,
+$\beta_{k,a,w} \propto \exp(m_w + \kappa^{(t)}_{kw} + \kappa^{(c)}_{aw} +
+\kappa^{(i)}_{akw})$, with sparsity-inducing priors on the $\kappa$ deviations. There
+is no conjugate Dirichlet for that form, so R fits the $\kappa$ as point estimates
+(a penalized multinomial regression per M-step, `mnreg` in `STMmnreg.R`), and $\beta$
+is a point estimate throughout the package. Without content covariates the same code
+path reduces to the normalized expected counts, $\beta_k \propto$ the topic's expected
+word counts (`opt.beta` in `STMoptbeta.R`), which is the maximum-likelihood M-step.
+
+spark-vi keeps the Dirichlet, for three reasons:
+
+- it carries topic uncertainty and smoothing into the E-step: a word a topic has
+  generated a handful of times is read with the uncertainty of a handful of counts,
+  not as a precise probability, and no word is ever read as impossible;
+- it is the standard choice when there is no SAGE content model (Blei, Ng and Jordan,
+  2003; the online-LDA and SVI papers this package follows, Hoffman et al. 2010,
+  2013), and its natural-gradient step is what the stochastic update of $\lambda$ is;
+- it is consistent with the package's other topic models (LDA, HDP, DAG-gated LDA),
+  which share the same $\beta$ machinery.
+
+In practice the two behave almost the same once the spectral start is at the corpus
+scale (#3), because then $\lambda_{kw}$ holds tens of thousands of pseudo-counts per
+topic and $\psi(\lambda_{kw}) \approx \log\lambda_{kw}$ except for words with under
+about one expected count. Measured on poliblog5k (PR #6,
+`benchmarks/stm_r_comparison/results.md`): started from R's final topics, spark-vi stays
+at R's solution (matched JSD 0.008, effect slope 0.97), so R's fit is a fixed point of
+spark-vi's updates; from the spectral start, reading the topics as a point estimate
+instead moves the fit from JSD 0.233 to R to 0.201 under the free covariance, against
+0.43 to 0.20 at the old 100-pseudo-count start, where the digamma read most of each
+topic as near-impossible. The difference that remains is of the same kind: the
+Dirichlet's E-step discounts a topic's rare words a little more than the point
+estimate does, so the longer a full-batch fit runs the sharper its topics get. Run to a
+tolerance of $10^{-5}$ (R's `emtol`) instead of $10^{-4}$, it takes 81 iterations
+instead of 26 and its median topic entropy falls from 8.66 to 8.32 bits (R: 9.00),
+moving from JSD 0.226 to R to 0.305 (#9).
+
 **Convergence.** A full-batch fit stops when the relative change of the ELBO falls
 below $10^{-4}$ (`VIConfig.convergence_tol`); a minibatch fit runs `maxIter` steps. R
 stops when the relative change of its bound falls below $10^{-5}$ (`emtol`). The
@@ -94,8 +137,8 @@ $E[\log\beta]$), and so do the paths: on poliblog5k R stops after 20 iterations,
 spark-vi after 26 at $10^{-4}$ and after 81 at $10^{-5}$, by which point its topics have
 sharpened further (median entropy 8.32 bits against 8.66; R: 9.00) and it sits farther
 from R (JSD 0.305 against 0.226). The extra sharpening comes from reading the topics
-through the Dirichlet $q(\beta)$: read as a point estimate, as R reads them, a run that
-long stays at 8.56 bits and JSD 0.235 (PR #6). R's tolerance is therefore not adopted;
+through the Dirichlet $q(\beta)$ (above): read as a point estimate, as R reads them, a
+run that long stays at 8.56 bits and JSD 0.235 (PR #6). R's tolerance is therefore not adopted;
 the default stays $10^{-4}$.
 
 **Stabilizers.** Random initialization of the STM is fragile: depending on the initial
