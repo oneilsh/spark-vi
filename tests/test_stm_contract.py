@@ -87,35 +87,55 @@ def test_block_aware_sigma_divisor_uses_per_topic_counts():
     np.testing.assert_array_equal(stats["n_docs_per_topic"], [10.0, 10.0, 4.0])
 
 
-def test_absent_group_block_left_unchanged_lazy_update():
-    # Lazy block update: a minibatch with NO documents for group 'rare' carries no
-    # information about that block, so its Gamma columns and Sigma entry must be
-    # left exactly as-is rather than decaying toward (Gamma=0, Sigma=floor) via
-    # a rho-blend toward a target built from zero documents.
+def _absent_rare_setup(**kw):
     rng = np.random.default_rng(11)
     V, P = 6, 2
     part = TopicBlockPartition("g", background_k=2, foreground=(("rare", 1),))
     K = part.K  # 3; foreground topic index 2
     docs = _docs(rng, 8, V, P, lambda i: frozenset())  # all majority; 'rare' absent
-    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part)
+    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part, **kw)
     gp = model.initialize_global(None)
     # Seed distinctive, non-default values on the rare block so any decay shows.
     gp["Gamma"][:, 2] = np.array([0.7, -0.4])
-    gp["Sigma"][2, 0] = gp["Sigma"][0, 2] = 0.4  # cross-entry: lazy-keep target
+    gp["Sigma"][2, 0] = gp["Sigma"][0, 2] = 0.4  # cross-entry
     stats = model.local_update(docs, gp)
     assert stats["n_docs_per_topic"][2] == 0.0  # precondition: 'rare' absent
-    out = model.update_global(gp, stats, 0.5)
-    # Rare block untouched (the fix): its cross-entries keep their current value
-    # (no support -> lazy no-op), rather than decaying toward the ρ-blend target.
+    return model, gp, model.update_global(gp, stats, 0.5)
+
+
+def test_absent_group_block_left_unchanged_lazy_update():
+    # Lazy block update: a minibatch with NO documents for group 'rare' carries no
+    # information about that block, so its Gamma columns must be left exactly as-is
+    # rather than decaying toward Gamma=0 via a rho-blend toward a target built from
+    # zero documents. Its Sigma block (the factored M-step, the gated default) keeps
+    # its conditional on the background, the regression W and the residual
+    # variance Psi, recomposed with the updated background block: the rho-blend of
+    # two matrices that share W and Psi shares them too.
+    model, gp, out = _absent_rare_setup()
     np.testing.assert_array_equal(out["Gamma"][:, 2], np.array([0.7, -0.4]))
-    # Block-wise unit-diagonal parameterization (Task 1): the rare topic's own
-    # variance is no longer a free lazy-keep target -- the diagonal is pinned to
-    # 1.0 exactly on EVERY M-step, supported or not. The lazy-keep invariant now
-    # shows up on the rare topic's cross-entries, which stay bit-identical.
+    b = model._free_background()                       # [0]; topic 1 is the reference
+
+    def cond(S):
+        W = np.linalg.solve(S[np.ix_(b, b)], S[np.ix_(b, [2])]).T
+        return W, S[2, 2] - (W @ S[np.ix_(b, [2])]).item()
+    (W0, psi0), (W1, psi1) = cond(gp["Sigma"]), cond(out["Sigma"])
+    np.testing.assert_allclose(W1, W0, rtol=1e-12)
+    np.testing.assert_allclose(psi1, psi0, rtol=1e-12)
+    assert not np.isclose(out["Sigma"][0, 0], gp["Sigma"][0, 0])   # background moved
+    # Background block DID update (sanity: lazy logic didn't freeze all).
+    assert not np.allclose(out["Gamma"][:, :2], gp["Gamma"][:, :2])
+
+
+def test_absent_group_block_left_unchanged_lazy_update_pairwise():
+    # The per-pair gated M-step (gated_sigma="pairwise") lazy-keeps an absent
+    # group's Sigma entries bit-identical; under the unit diagonal its own variance
+    # is pinned to 1.0 on every M-step, supported or not.
+    _, gp, out = _absent_rare_setup(gated_sigma="pairwise",
+                                    estimate_sigma_diagonal=False)
+    np.testing.assert_array_equal(out["Gamma"][:, 2], np.array([0.7, -0.4]))
     assert out["Sigma"][2, 2] == 1.0
     assert out["Sigma"][2, 0] == 0.4
     assert out["Sigma"][0, 2] == 0.4
-    # Background block DID update (sanity: lazy logic didn't freeze all).
     assert not np.allclose(out["Gamma"][:, :2], gp["Gamma"][:, :2])
 
 
@@ -130,7 +150,8 @@ def test_present_group_block_updates_via_block_formula():
             + _docs(rng, 4, V, P, lambda i: frozenset({"rare"})))
     # The unit-diagonal correlation (the gated stabilizer) is the Σ model pinned here.
     model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part,
-                      estimate_sigma_diagonal=False, gamma_prior="ridge")
+                      estimate_sigma_diagonal=False, gamma_prior="ridge",
+                      gated_sigma="pairwise")
     gp = model.initialize_global(None)
     stats = model.local_update(docs, gp)
     assert stats["n_docs_per_topic"][2] == 4.0  # precondition: 'rare' present
@@ -154,6 +175,34 @@ def test_present_group_block_updates_via_block_formula():
     np.fill_diagonal(exp_Sigma, 1.0)
     np.testing.assert_allclose(out["Sigma"], exp_Sigma, atol=1e-12)
     assert stats["n_pairs_stat"][2, 2] == 4.0  # 'rare' pair support is the group docs
+
+
+def test_present_group_sigma_is_the_factored_mle():
+    # The gated default Σ M-step, worked by hand for one background topic (b = 0;
+    # topic 1 is the reference) and one foreground topic (f = 2) seen by the 4 'rare'
+    # documents of 10: Σ_bb = S_bb / 10, the regression of f on b within the group
+    # W = S_fb / S^rare_bb, its residual Ψ = (S_ff - W S_fb) / 4, and then
+    # Σ_fb = W Σ_bb, Σ_ff = Ψ + W² Σ_bb; ρ-blended with the current Σ.
+    rng = np.random.default_rng(13)
+    V, P = 6, 2
+    part = TopicBlockPartition("g", background_k=2, foreground=(("rare", 1),))
+    docs = (_docs(rng, 6, V, P, lambda i: frozenset())
+            + _docs(rng, 4, V, P, lambda i: frozenset({"rare"})))
+    model = OnlineSTM(K=part.K, vocab_size=V, P=P, random_seed=1, topic_blocks=part)
+    gp = model.initialize_global(None)
+    stats = model.local_update(docs, gp)
+    out = model.update_global(gp, stats, 0.5)
+    S = stats["residual_outer_stat"]
+    rare_bb = model.local_update(docs[6:], gp)["residual_outer_stat"][0, 0]
+    np.testing.assert_allclose(stats["bg_scatter_groups_stat"][0, 0, 0], rare_bb)
+    s_bb = S[0, 0] / 10.0
+    W = S[2, 0] / rare_bb
+    psi = (S[2, 2] - W * S[2, 0]) / 4.0
+    target = np.array([[s_bb, W * s_bb], [W * s_bb, psi + W * W * s_bb]])
+    idx = np.ix_([0, 2], [0, 2])
+    # rtol: the M-step's guard ridge on S^rare_bb is 1e-8 of its variance.
+    np.testing.assert_allclose(out["Sigma"][idx], 0.5 * gp["Sigma"][idx] + 0.5 * target,
+                               rtol=1e-6)
 
 
 def test_topic_blocks_k_mismatch_raises():

@@ -128,6 +128,14 @@ change is listed here.
   on a planted corpus whose true Σ has diagonal 4 the covariate effects are
   recovered at slope 0.97 against the truth, 0.61 under the unit diagonal. The
   `stm_hardening` metadata records the Σ model the fit used (#7).
+- STM: a gated fit's Σ update is the factored maximum-likelihood estimate
+  (`gatedSigma="factored"`, `OnlineSTM(gated_sigma=...)`), positive definite on every
+  document's allowed set; `"pairwise"` is the update before. Foreground blocks of
+  different groups are conditionally independent given the background, so a document
+  in several groups no longer has its cross-group pairs estimated from its own scatter
+  (use `"pairwise"` for that). `local_update` adds a `bg_scatter_groups_stat`
+  statistic, which code calling `update_global` with its own statistics on a gated
+  model must supply. Fitted gated STM results change (docs/design/stm.md).
 - `OnlineSTMEstimator` starts the variational topics at the spectral initialization
   scaled to the corpus (tokens / K pseudo-counts per topic), as R's `stm` uses its
   spectral start; it was 100 pseudo-counts, which the first E-step read as much
@@ -191,6 +199,10 @@ change is listed here.
   clipped correlation reached exactly ±1, making the prior over a document's allowed
   topics singular while still passing Cholesky on rounding. The prior inverse now
   takes the eigenvalue-floor repair in that case too.
+- STM: a gated fit's Σ could be indefinite over a document's allowed topics (the
+  per-pair update mixes moments of different sets of documents), and the E-step's
+  eigenvalue floor then replaced the prior the model had estimated (#19). The
+  factored update (Changed) is positive definite by construction.
 
 ## [0.1.0]
 

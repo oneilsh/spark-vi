@@ -243,7 +243,8 @@ def _fit_block(min_pair_support, n_comorbid):
                                foreground=(("A", 1), ("B", 1)))  # K=4
     m = OnlineSTM(K=4, vocab_size=6, P=1, reference_topic=False,
                   topic_blocks=part, min_pair_support=min_pair_support,
-                  estimate_sigma_diagonal=False)   # the block-wise correlation under test
+                  estimate_sigma_diagonal=False,   # the block-wise correlation under test
+                  gated_sigma="pairwise")          # it estimates cross-group pairs
     gp = m.initialize_global(None); gp["Gamma"] = np.zeros((1, 4))
     docs = _gated_multigroup_docs(rng, n_comorbid)
     stats = m.local_update(docs, gp)
@@ -317,7 +318,8 @@ def test_marginals_are_spd_block_structured_full_sigma():
     M = np.array([[1.0, 0.9, 0.9],
                   [0.9, 1.0, 0.0],
                   [0.9, 0.0, 1.0]])
-    m = OnlineSTM(K=K, vocab_size=4, P=1, reference_topic=False, topic_blocks=part)
+    m = OnlineSTM(K=K, vocab_size=4, P=1, reference_topic=False, topic_blocks=part,
+                  gated_sigma="pairwise")
     gp = m.initialize_global(None)        # Sigma0 = eye(3); its (1,2) entry is 0
     gp["Gamma"] = np.zeros((1, K))
     # Plant S and N so the per-pair MLE S/N = M on supported pairs; pair (1,2)
@@ -352,6 +354,40 @@ def test_marginals_are_spd_block_structured_full_sigma():
         allowed = np.union1d(bg, part.block_indices(g))
         sub = Sig[np.ix_(allowed, allowed)]
         assert np.linalg.eigvalsh(sub).min() > 0
+
+
+def test_factored_sigma_is_pd_as_a_whole_on_the_adversarial_assembly():
+    """The same adversarial statistics under the factored M-step (the gated default):
+    background 0 regresses on each group with slope 0.9 and residual 1 - 0.81, and
+    the unobserved A<->B entry is W_A Σ_BB W_B = 0.81 (A and B conditionally
+    independent given the background), so the whole Σ is the covariance of one
+    Gaussian: positive definite, not only on each allowed set."""
+    from spark_vi.models.topic.stm import OnlineSTM
+    from spark_vi.models.topic.partition import TopicBlockPartition
+    K, D = 3, 1000
+    part = TopicBlockPartition(group_var="g", background_k=1,
+                               foreground=(("A", 1), ("B", 1)))
+    m = OnlineSTM(K=K, vocab_size=4, P=1, reference_topic=False, topic_blocks=part)
+    gp = m.initialize_global(None)
+    gp["Gamma"] = np.zeros((1, K))
+    M = np.array([[1.0, 0.9, 0.9], [0.9, 1.0, 0.0], [0.9, 0.0, 1.0]])
+    N = np.full((K, K), float(D)); N[1, 2] = N[2, 1] = 0.0
+    S = M * float(D); S[1, 2] = S[2, 1] = 0.0
+    stats = {
+        "lambda_stats": np.zeros((K, 4)),
+        "XtX": np.full((1, 1), float(D)),
+        "XtX_groups": [np.full((1, 1), float(D)) for _ in part.groups],
+        "XtMu": np.zeros((1, K)), "MuSq": np.zeros(K),
+        "residual_outer_stat": S, "n_pairs_stat": N,
+        "bg_scatter_groups_stat": np.full((2, 1, 1), float(D)),
+        "n_docs_per_topic": np.full(K, float(D)),
+        "doc_loglik_sum": np.array(0.0), "doc_eta_kl_sum": np.array(0.0),
+        "n_docs": np.array(float(D)),
+    }
+    Sig = m.update_global(gp, stats, learning_rate=1.0)["Sigma"]
+    np.testing.assert_allclose(Sig, [[1.0, 0.9, 0.9], [0.9, 1.0, 0.81], [0.9, 0.81, 1.0]],
+                               atol=1e-6)
+    assert np.linalg.eigvalsh(Sig).min() > 0
 
 
 @pytest.mark.slow

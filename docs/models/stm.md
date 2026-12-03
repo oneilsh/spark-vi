@@ -71,7 +71,8 @@ initialization).
 | `referenceTopic`, `referenceTopicIndex` | on, the last topic | pin one topic's \(\eta\) at 0: the last (background) topic, as R's `stm` |
 | `estimateSigmaDiagonal` | on | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal |
 | `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
-| `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated |
+| `gatedSigma` | `factored` | \(\Sigma\)'s update in a gated fit: the maximum-likelihood covariance of the documents' allowed sets, positive definite on each (`factored`), or each entry from the documents sharing its pair (`pairwise`, before 0.2.0) |
+| `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated (`factored`: a group, before its block is re-estimated) |
 | `lbfgsMaxIter`, `lbfgsTol` | 500, 1e-4 | the per-document optimization (500 is R's cap) |
 | `sigmaInit` | 20 (free covariance, ungated), else 1 | \(\Sigma\)'s start, \(\sigma I\); R starts at \(20 I\) |
 | `gammaPrior`, `sigmaRidge` | `pooled`, 1e-6 | \(\Gamma\)'s update: R's Bayesian regression with a learned shrinkage of the coefficients (`pooled`), or least squares with a ridge (`ridge`) |

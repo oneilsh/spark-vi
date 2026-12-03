@@ -200,10 +200,9 @@ measures address this, both necessary, and a third is available for gated fits:
    effects from a third of R's to three quarters
    (`benchmarks/stm_r_comparison/results.md`).
 3. **A unit-diagonal correlation $\Sigma$** (`estimate_sigma_diagonal=False`), below.
-   It was the default before 0.2.0; it is now the default of gated fits only.
+   It was the default before 0.2.0.
 
-**$\Sigma$ is a free covariance by default**, as in R's `stm` (for an ungated fit;
-a gated fit defaults to the unit-diagonal correlation below). $\Sigma$ is full, so the
+**$\Sigma$ is a free covariance by default**, as in R's `stm`. $\Sigma$ is full, so the
 model carries topic correlations (Blei and Lafferty, 2007). The M-step target is
 
 $$\hat\Sigma_{ij} = \frac{S_{ij}}{N_{ij}}, \qquad S = \sum_d \left[(\hat\eta_d - \Gamma^\top x_d)(\hat\eta_d - \Gamma^\top x_d)^\top + \nu_d\right],$$
@@ -211,10 +210,8 @@ $$\hat\Sigma_{ij} = \frac{S_{ij}}{N_{ij}}, \qquad S = \sum_d \left[(\hat\eta_d -
 the residual scatter of the documents' modes plus their Laplace covariances, over the
 $N_{ij}$ documents where both topics are free; without gating $N_{ij} = D$ and this is
 R's `opt.sigma` at its default `sigma.prior = 0` (no shrinkage toward the diagonal).
-Under gating, the same per-pair estimate is standardized through the clipped
-correlation below and rescaled by the per-topic standard deviations, so the target is
-a valid covariance by construction; unsupported pairs, and a topic whose scatter has
-no variance, keep their current value. R's $\Sigma$ on poliblog5k is a fixed point of
+Under gating the target is the factored maximum-likelihood estimate (Gating, below),
+which reduces to this one without groups. R's $\Sigma$ on poliblog5k is a fixed point of
 this M-step to 0.3% (`benchmarks/stm_r_comparison/results.md`).
 
 $\Sigma$ starts at R's $20 I$ under the free covariance (`sigma_init` unset), so the
@@ -287,17 +284,61 @@ up to about 22% of observed pairs).
 foreground block of topics beside a shared background block. A document's allowed set
 is the background plus its group's block; $\eta$ is optimized only over that set, and
 other topics get $\theta = 0$ and no statistics. The prior is the marginal
-$\Sigma_{AA}$ over the allowed set $A$. The $\Sigma$ estimator above assumes each
-document is in one group (the shim's `docGroupCol` gives one). Then no document ever
-inverts a cross-group entry, the inverted sub-blocks are fully observed, and the full
-$\Sigma$ need not be positive definite. Cross-group correlations are not estimated;
-documents in several groups would bring a cross-group block into the E-step, which
-would then need completing. The group variable must not appear in the prevalence formula: within a
+$\Sigma_{AA}$ over the allowed set $A$, so every $\Sigma_{AA}$ must be positive
+definite.
+
+**The gated $\Sigma$ M-step (`gated_sigma="factored"`, the default).** Every document
+observes $\eta$ on the background $B$ (the reference topic aside), and a group's
+documents also on its block $F_g$: a monotone missing-data pattern, whose Gaussian
+likelihood factors into parts with disjoint parameters (Anderson, 1957; Little and
+Rubin, 2019, §7.2):
+
+$$L = \prod_{\text{all } d} \mathcal{N}(\eta_{dB};\,0,\,\Sigma_{BB}) \prod_g \prod_{d \in g} \mathcal{N}(\eta_{dF_g};\,W_g\,\eta_{dB},\,\Psi_g).$$
+
+Each part is maximized on its own, from the residual scatter $S$ (all documents) and
+each group's background scatter $S^g_{BB}$ (its $n_g$ documents only):
+
+$$\Sigma_{BB} = \frac{S_{BB}}{D},\quad W_g = S_{F_gB}\,(S^g_{BB})^{-1},\quad \Psi_g = \frac{S_{F_gF_g} - W_g S_{BF_g}}{n_g},$$
+
+and $\Sigma$ is reassembled as $\Sigma_{F_gB} = W_g\Sigma_{BB}$,
+$\Sigma_{F_gF_g} = \Psi_g + W_g\Sigma_{BB}W_g^\top$. The blocks no document observes
+are set to $\Sigma_{F_gF_h} = W_g\Sigma_{BB}W_h^\top$: different groups' foreground
+topics are conditionally independent given the background. The result is the
+covariance of one Gaussian, so $\Sigma$ is positive definite as a whole and on every
+allowed set, and the $\rho$-blend of two such matrices is too. Under the unit diagonal
+it is standardized to a correlation. Without groups it is $S/D$, R's `opt.sigma`. The
+extra statistic is $S^g_{BB}$, $G\,|B|^2$ numbers (with one label per document, the
+$F_gB$ and $F_gF_g$ blocks of $S$ already come from group $g$ alone); a group with
+fewer than `min_pair_support` documents in the batch keeps its $(W_g, \Psi_g)$,
+recomposed with the new $\Sigma_{BB}$. A document in several groups enters the
+background and each of its groups' regressions; its cross-foreground product is not
+used, so cross-group correlations come from the background alone.
+
+`gated_sigma="pairwise"`, the method before 0.2.0, instead takes each entry from the
+documents that share its pair ($S_{ij}/N_{ij}$, standardized through the clipped
+correlation and rescaled by the per-topic standard deviations), keeping unsupported
+pairs at their current value. Those entries are moments of different subsets of
+documents, which need not form a covariance: on the gated clinical fits above
+$\Sigma_{AA}$ ended with a smallest eigenvalue near $-1.8$, under the free covariance
+and the unit diagonal alike, and the E-step's eigenvalue-floor repair of the prior
+then stood in for a prior the model did not have (#19). On planted gated corpora (6
+groups of 4-40% of the documents; 3 groups over 24 background topics), the per-pair
+estimate went indefinite during 5 of 8 fits; the factored one kept every
+$\Sigma_{AA}$'s smallest eigenvalue between 0.23 and 0.35, recovered the same planted
+topics (all of them, the smallest group included), and gave an ELBO higher in all 8
+(by 0.005-0.05%) and a $\Sigma_{AA}$ error against the truth equal or lower, at the
+same cost per iteration. A per-batch maximum-likelihood regression on $|B|$ background
+topics is noisy when a group has few documents in a batch (fewer than $|B|$ leaves
+$S^g_{BB}$ held up only by the documents' Laplace covariances); the $\rho$-blend
+averages it over batches.
+
+The group variable must not appear in the prevalence formula: within a
 foreground block it is constant, and the regression would be rank-deficient.
 
 **Lazy block updates.** A block (the background, or a group's foreground) with no
-documents in the minibatch is left unchanged: its $\Gamma$ columns and $\Sigma$
-entries skip the blend. Without this, minibatches that miss a rare group pull its
+documents in the minibatch is left unchanged: its $\Gamma$ columns skip the blend,
+and its $\Sigma$ entries keep their value (per-pair) or the group's regression on the
+background (factored). Without this, minibatches that miss a rare group pull its
 $\Gamma$ toward 0 and its $\Sigma$ toward the floor, in proportion to how often they
 miss it. Present blocks are estimated from ratio targets (a normal-equations solve, a
 per-pair mean), which are correct from however few documents.
