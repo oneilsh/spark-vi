@@ -248,11 +248,37 @@ because a free per-topic variance let a weakly identified topic run away: satura
 the residual grew, the variance grew, the prior loosened, and so on. Measured on a
 clinical corpus, one topic's variance reached $2.7\times10^{5}$ by iteration 28 and
 the ELBO diverged; with the diagonal pinned the same fit converged. That fit ran
-under the old Hessian repair and has not been re-measured with the new one, so gated
-fits keep the unit diagonal by default; on the tests' planted gated corpus with
-overlapping vocabularies it also recovers slightly more planted topics (6-7 of 8 per
-seed, against 5-6 with the free covariance). It is not R's model, and it discards
-the scale of $\eta$ (Consequences). The clip is needed
+under the old Hessian repair. Re-measured with the prior-floored repair and the
+corpus-scale start, on a gated clinical corpus of about 240,000 documents ($K = 110$:
+80 background topics and two foreground blocks of 15, Σ started at I, minibatch SVI
+with τ₀ = 256, κ = 0.7), the free covariance converges, and gated fits now take it
+by default:
+
+- The largest variance rose for the first few hundred iterations (1.1, 4.7, 6.8, 10.5,
+  14.6 at iterations 1, 50, 100, 200, 300), overshot slightly and came back (26.1 at
+  400, 19.5 at 600). Each iteration's M-step target, recovered from the saved Σ trace
+  ($\hat\Sigma_t = \Sigma_{t-1} + (\Sigma_t - \Sigma_{t-1})/\rho_t$), was flat for all six
+  largest variances over iterations 500-600 (12-19, every slope within 2 standard
+  errors), with Σ at 0.90-1.07 of its target. The rise was Σ following topics that were
+  still sharpening, at the pace the step size allows, not a variance feeding on itself.
+- The background's median variance settled near 2.2 (growing 0.08 per 100 iterations
+  over 500-600); the foreground blocks' medians near 6-7, their largest 13-20, all on
+  sharp topics (top word 24-87% of the topic), not diffuse ones.
+- The ELBO was 5.3% better than the unit diagonal's at 600 iterations, and still
+  improving where the unit diagonal's had stalled; no topic emptied, and the
+  foreground blocks kept their mass. Documents are sharper (median effective number of
+  topics 5.8 against 12.6 at 300 iterations), which is the free scale the unit diagonal
+  discards (Consequences).
+- Each iteration took 2.6 times as long (29.8 s against 11.5 s): with larger variances
+  the per-document mode search takes more steps.
+
+A gated fit starts its free covariance at Σ = I, the start measured here, rather than
+R's 20·I. The unit diagonal remains available (`estimate_sigma_diagonal=False`). On the tests'
+planted gated corpora the two recover the same topics on the logistic-normal corpus (14
+of 14, the 8% minority group included; the free covariance's largest variance settles
+near 1.6 against a true 1), and the unit diagonal recovers slightly more on the small
+corpus with overlapping vocabularies (6-7 of 8 per seed, against 5-6). It is
+not R's model, and it discards the scale of $\eta$ (Consequences). The clip is needed
 because $S_{ij}/N_{ij}$ averages over the documents where both topics are active while
 each variance averages over its own, larger set, so the ratio can exceed 1 (measured:
 up to about 22% of observed pairs).
@@ -328,8 +354,8 @@ per-pair mean), which are correct from however few documents.
   which let single documents carry variances near $10^{10}$. Since the repair floors
   at the prior precision, `estimate_sigma_diagonal` is stable on poliblog5k and on
   planted corpora, where it reproduces R's covariance $\Sigma$ and effects, and it is
-  the default. The gated clinical fit that motivated the unit diagonal has not been
-  re-measured.) A pooled scalar cannot run away: one topic's noise is
+  the default. On the gated clinical fit that motivated the unit diagonal it converges
+  too, above.) A pooled scalar cannot run away: one topic's noise is
   averaged against all the others. `estimate_global_scale` estimates such a pooled
   scale during the fit, with a capped step per iteration. Asking for it, or for a
   `sigma_diagonal_pin` other than 1, replaces the default free covariance.

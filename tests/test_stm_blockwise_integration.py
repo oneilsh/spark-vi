@@ -5,9 +5,12 @@ from _stm_synth import (gated_ln_corpus, planted_recovery,
                         foreground_recovers_group)
 
 
-def _fit(cls, docs, part, V, beta, n_iter=150, batch=120, seed=42):
+def _fit(cls, docs, part, V, beta, n_iter=150, batch=120, seed=42,
+         estimate_sigma_diagonal=False):
+    # The unit-diagonal correlation unless asked otherwise: these tests are about it.
     m = cls(K=part.K, vocab_size=V, P=1, random_seed=seed,
-            topic_blocks=part, min_pair_support=5, reference_topic=True)
+            topic_blocks=part, min_pair_support=5, reference_topic=True,
+            estimate_sigma_diagonal=estimate_sigma_diagonal)
     gp = m.initialize_global({"spectral_beta": beta})     # aligned init
     D = len(docs); rng = np.random.default_rng(seed); scale = D / batch
     max_var = 0.0
@@ -37,6 +40,22 @@ def test_blockwise_no_runaway_and_recovers_subphenotypes():
     Sig = gp["Sigma"]
     a, b = part.block_indices("A")[0], part.block_indices("A")[1]
     assert Sig[a, b] > 0.05, "within-group A correlation not recovered"
+
+
+@pytest.mark.slow
+def test_blockwise_free_covariance_bounded_and_recovers_subphenotypes():
+    # The gated default: a free covariance. On this corpus (true variances 1) it
+    # recovers every planted topic, the thin minority arm included, as the unit
+    # diagonal does; its largest variance settles near 1.6 (measured 1.52-1.62 over
+    # corpus seeds 0-2), well short of a runaway.
+    docs, part, Sigma_true, beta = gated_ln_corpus(
+        group_weights={"A": 0.92, "B": 0.08}, fg_per_group=4, bg_k=6,
+        V=200, D=2000, doc_len=80, seed=0)
+    gp, max_var = _fit(OnlineSTM, docs, part, 200, beta, estimate_sigma_diagonal=True)
+    assert max_var <= 3.0, f"variance ran away to {max_var}"
+    bhat = gp["lambda"] / gp["lambda"].sum(axis=1, keepdims=True)
+    assert planted_recovery(bhat, beta) >= part.K - 1
+    assert foreground_recovers_group(bhat, part, "B", beta)
 
 
 @pytest.mark.slow

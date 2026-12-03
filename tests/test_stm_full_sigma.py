@@ -242,7 +242,8 @@ def _fit_block(min_pair_support, n_comorbid):
     part = TopicBlockPartition(group_var="g", background_k=2,
                                foreground=(("A", 1), ("B", 1)))  # K=4
     m = OnlineSTM(K=4, vocab_size=6, P=1, reference_topic=False,
-                  topic_blocks=part, min_pair_support=min_pair_support)
+                  topic_blocks=part, min_pair_support=min_pair_support,
+                  estimate_sigma_diagonal=False)   # the block-wise correlation under test
     gp = m.initialize_global(None); gp["Gamma"] = np.zeros((1, 4))
     docs = _gated_multigroup_docs(rng, n_comorbid)
     stats = m.local_update(docs, gp)

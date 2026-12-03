@@ -552,13 +552,12 @@ class OnlineSTM(VIModel):
     The Σ model is one of four (update_global; docs/design/stm.md):
 
     - a free covariance, R's estimator (``estimate_sigma_diagonal=True``; the
-      default, which ``None`` resolves to unless one of the next two is asked for
-      or the fit is gated, ``topic_blocks``);
+      default, which ``None`` resolves to unless one of the next two is asked for);
     - one pooled scale c of Σ = c·R, R a unit-diagonal correlation
       (``estimate_global_scale=True``);
     - Σ = c·R with c given (``sigma_diagonal_pin=c``, c != 1);
     - the unit-diagonal correlation, Σ = R (``estimate_sigma_diagonal=False``), the
-      default before 0.2.0, and still the default of a gated fit.
+      default before 0.2.0.
     """
 
     def __init__(
@@ -638,23 +637,26 @@ class OnlineSTM(VIModel):
         # The Σ model. A free covariance (estimate_sigma_diagonal) is the default, as
         # in R's stm (opt.sigma at its default sigma.prior = 0): None resolves to it
         # unless the caller asked for one of the correlation-based models (a pooled
-        # global scale, or a diagonal pinned at c != 1), or the fit is gated
-        # (topic_blocks), where the unit-diagonal correlation stays the default
-        # stabilizer until gated fits are re-measured with the free covariance.
-        # False is the unit-diagonal correlation (docs/design/stm.md).
+        # global scale, or a diagonal pinned at c != 1). Gated fits (topic_blocks)
+        # included: measured on a gated clinical fit with the prior-floored Hessian
+        # repair, the free covariance converges (docs/design/stm.md). False is the
+        # unit-diagonal correlation.
         if estimate_sigma_diagonal is None:
             estimate_sigma_diagonal = not (
-                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0
-                or topic_blocks is not None)
+                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0)
         self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         # Σ's start. R's stm starts Σ at 20·I (STMinit.R, every init type but LDA's)
         # and estimates it freely; under the free covariance the default is R's.
         # Under the correlation-based models Σ's diagonal is 1 (or c) after the
         # first M-step, and a first E-step under 20·I there sends some fits to an
         # optimum with near-uniform θ (benchmarks/stm_r_comparison/results.md), so
-        # their default start stays I.
+        # their default start stays I. A gated fit also starts at I: that is the start
+        # its free covariance was measured from (docs/design/stm.md); 20·I under gating,
+        # where each foreground topic is estimated from its group's documents only, has
+        # not been measured.
         if sigma_init is None:
-            sigma_init = 20.0 if self.estimate_sigma_diagonal else 1.0
+            sigma_init = (20.0 if self.estimate_sigma_diagonal and topic_blocks is None
+                          else 1.0)
         self.sigma_init = float(sigma_init)
         self.gamma_prior = str(gamma_prior)
         self.gamma_prior_max_iter = int(gamma_prior_max_iter)

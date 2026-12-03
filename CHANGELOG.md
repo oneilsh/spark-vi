@@ -103,8 +103,8 @@ change is listed here.
     variational linear regression with a learned precision shared by the
     coefficients (the intercept unpenalized), R's `vb.variational.reg`.
     `gammaPrior="ridge"` is the previous least squares with `sigmaRidge`.
-  - **Σ starts at 20 I** under the free covariance, R's start (`sigmaInit` unset; 1
-    under the correlation-based Σ models, as before).
+  - **Σ starts at 20 I** under the free covariance of an ungated fit, R's start
+    (`sigmaInit` unset; 1 for a gated fit and under the correlation-based Σ models).
   - **The per-document optimizer's cap is 500 iterations**, R's (`lbfgsMaxIter`; was
     50). It does not bind on poliblog5k (median 16 iterations, max 35).
   The full-batch convergence tolerance (1e-4) and the per-document cold start are
@@ -119,7 +119,10 @@ change is listed here.
   `OnlineSTM(estimate_sigma_diagonal=None)` resolves to it. Before, Σ was a
   correlation with unit diagonal, which is now `estimateSigmaDiagonal=False`. Left
   unset, the default gives way to `estimateGlobalScale` or a `sigmaDiagonalPin`
-  other than 1, and a gated fit (`topicBlocks`) keeps the unit diagonal. Fitted
+  other than 1. Gated fits (`topicBlocks`) take the free covariance too, starting at
+  Σ = I (an ungated fit starts at R's 20·I); measured on a gated fit of about 240,000
+  documents it converges, with a 5% better ELBO than the unit diagonal at 2.6 times
+  the cost per iteration (docs/design/stm.md). Fitted
   ungated STM results change: on poliblog5k the topics are nearly the same (median
   matched JSD to R 0.185, against 0.187) and Σ's diagonal median is 3.2 (R's: 6.5);
   on a planted corpus whose true Σ has diagonal 4 the covariate effects are
@@ -182,6 +185,12 @@ change is listed here.
 - `DagGatedLDA`: `topicConcentration` accepts one value per domain; a node block is
   flat only when every domain of every one of its topics is flat
   (`nodeStatistics` reports `supportFractionByDomain` and `dataMassByDomain`).
+
+### Fixed
+- STM: a gated fit could stop with `LinAlgError: Singular matrix` when a topic pair's
+  clipped correlation reached exactly ±1, making the prior over a document's allowed
+  topics singular while still passing Cholesky on rounding. The prior inverse now
+  takes the eigenvalue-floor repair in that case too.
 
 ## [0.1.0]
 

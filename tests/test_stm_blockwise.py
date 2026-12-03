@@ -136,9 +136,12 @@ def test_default_gives_way_to_a_requested_correlation_model():
     with pytest.raises(ValueError):
         OnlineSTM(K=2, vocab_size=8, P=1, sigma_diagonal_pin=4.0,
                   estimate_sigma_diagonal=True)
-    # A gated fit keeps the unit-diagonal correlation unless asked otherwise.
+    # A gated fit takes the free covariance too, starting at Sigma = I (the start
+    # it was measured from), and the unit-diagonal correlation when asked for.
     part = TopicBlockPartition("g", background_k=2, foreground=(("a", 1),))
-    assert OnlineSTM(K=3, vocab_size=8, P=1,
-                     topic_blocks=part).estimate_sigma_diagonal is False
+    gated = OnlineSTM(K=3, vocab_size=8, P=1, topic_blocks=part)
+    assert gated.estimate_sigma_diagonal is True
+    assert gated.sigma_init == 1.0
+    assert OnlineSTM(K=3, vocab_size=8, P=1).sigma_init == 20.0
     assert OnlineSTM(K=3, vocab_size=8, P=1, topic_blocks=part,
-                     estimate_sigma_diagonal=True).estimate_sigma_diagonal is True
+                     estimate_sigma_diagonal=False).estimate_sigma_diagonal is False
