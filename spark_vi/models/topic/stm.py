@@ -243,6 +243,112 @@ def _spd_inverse(H: np.ndarray, prior_precision: np.ndarray | None = None) -> np
     return np.linalg.inv(H)
 
 
+def _factored_gated_sigma(S, N, bg_scatter_groups, Sigma, partition, bfree,
+                          min_support, *, ridge=1e-8):
+    """Σ M-step target for a gated fit: the factored-likelihood MLE (monotone missing data).
+
+    Why this shape. Under gating a document observes η only on its allowed set
+    B ∪ F_g (background plus its group's foreground block), so the η sample is a
+    monotone missing-data pattern: every document observes B, a group's documents
+    also observe F_g. Its Gaussian likelihood factors (Anderson 1957; Little & Rubin
+    2019, §7.2) as
+
+        L = Π_all docs N(η_B; 0, Σ_BB) · Π_g Π_{d in g} N(η_Fg; W_g η_B, Ψ_g),
+
+    whose factors have disjoint parameters, so each is maximized on its own:
+
+        Σ_BB = S_BB / D                        (every document)
+        W_g  = S^g_FB (S^g_BB)⁻¹               (regression of F_g on B, group g)
+        Ψ_g  = (S^g_FF − W_g S^g_BF) / n_g     (its residual covariance)
+
+    and Σ is reassembled as Σ_FgB = W_g Σ_BB, Σ_FgFg = Ψ_g + W_g Σ_BB W_gᵀ. The
+    per-pair estimator (S_ij / N_ij over each pair's own documents) mixes moments of
+    different document subsets, which need not form a covariance: on clinical fits
+    it left Σ_AA with eigenvalues near −1.8 (issue #19). This one is the MLE of one
+    Gaussian, so every Σ_AA is positive definite by construction, and with no groups
+    it reduces to S / D, R's opt.sigma.
+
+    Cross-group blocks, which no single-label document observes, are set to
+    W_g Σ_BB W_hᵀ: foreground blocks conditionally independent given the
+    background. That completes Σ to a positive-definite joint, so a multi-label
+    document's allowed set is positive definite too; its scatter enters the
+    background and each of its groups' regressions, and its cross-foreground
+    product is not used.
+
+    A group with fewer than ``min_support`` documents in the batch keeps the
+    (W_g, Ψ_g) implied by the current Σ, recomposed with the new Σ_BB: its
+    conditional structure is kept, as the per-pair path lazy-keeps its entries.
+    ``ridge`` (relative to the mean background variance) only guards an exactly
+    singular S^g_BB; each document's Laplace covariance already makes it PD.
+
+    Returns (target, supported): target is K×K, supported marks the free×free
+    entries it sets (the reference row and column are left to the caller).
+    """
+    K = Sigma.shape[0]
+    target = Sigma.copy()
+    supported = np.zeros((K, K), dtype=bool)
+    nb = len(bfree)
+    groups = partition.groups
+    blocks = [np.asarray(partition.block_indices(g), dtype=np.int64) for g in groups]
+    # Documents seen by the background (every document) and by each group.
+    D = float(N[bfree[0], bfree[0]]) if nb else 0.0
+    if nb and D < min_support:
+        return target, supported                     # no information: lazy-keep all
+    if nb:
+        Sig_BB = S[np.ix_(bfree, bfree)] / D
+        Sig_BB = 0.5 * (Sig_BB + Sig_BB.T)
+        old_BB = Sigma[np.ix_(bfree, bfree)]
+    W, Psi = [], []
+    for gi, F in enumerate(blocks):
+        n_g = float(N[F[0], F[0]]) if len(F) else 0.0
+        if len(F) == 0:
+            W.append(np.zeros((0, nb))); Psi.append(np.zeros((0, 0))); continue
+        if n_g >= min_support:
+            S_FF = S[np.ix_(F, F)]
+            if nb:
+                S_BB = bg_scatter_groups[gi]
+                S_FB = S[np.ix_(F, bfree)]
+                lam = ridge * max(float(np.trace(S_BB)) / nb, 1e-300)
+                W_g = np.linalg.solve(S_BB + lam * np.eye(nb), S_FB.T).T
+                Psi_g = (S_FF - W_g @ S_FB.T) / n_g
+            else:
+                W_g = np.zeros((len(F), 0)); Psi_g = S_FF / n_g
+        else:                                        # absent: keep the conditional
+            if nb:
+                W_g = np.linalg.solve(old_BB, Sigma[np.ix_(bfree, F)]).T
+                Psi_g = Sigma[np.ix_(F, F)] - W_g @ Sigma[np.ix_(bfree, F)]
+            else:
+                W_g = np.zeros((len(F), 0)); Psi_g = Sigma[np.ix_(F, F)].copy()
+        # Ψ_g is a Schur complement of a PD scatter, so PD; floor its spectrum
+        # against rounding.
+        w, V = np.linalg.eigh(0.5 * (Psi_g + Psi_g.T))
+        w = np.maximum(w, max(float(w.max()), 1e-300) * 1e-10)
+        W.append(W_g); Psi.append((V * w) @ V.T)
+    if nb:
+        target[np.ix_(bfree, bfree)] = Sig_BB
+        supported[np.ix_(bfree, bfree)] = True
+    for gi, F in enumerate(blocks):
+        if len(F) == 0:
+            continue
+        if nb:
+            FB = W[gi] @ Sig_BB
+            target[np.ix_(F, bfree)] = FB
+            target[np.ix_(bfree, F)] = FB.T
+            supported[np.ix_(F, bfree)] = supported[np.ix_(bfree, F)] = True
+        for hi in range(gi, len(blocks)):
+            H = blocks[hi]
+            if len(H) == 0:
+                continue
+            blk = W[gi] @ Sig_BB @ W[hi].T if nb else np.zeros((len(F), len(H)))
+            if hi == gi:
+                blk = blk + Psi[gi]
+                blk = 0.5 * (blk + blk.T)
+            target[np.ix_(F, H)] = blk
+            target[np.ix_(H, F)] = blk.T
+            supported[np.ix_(F, H)] = supported[np.ix_(H, F)] = True
+    return target, supported
+
+
 def _stm_doc_inference(
     *,
     indices: np.ndarray,
@@ -583,6 +689,10 @@ class OnlineSTM(VIModel):
         gamma_prior: str = "pooled",  # Γ M-step: R's Bayesian regression ("pooled") or "ridge"
         gamma_prior_max_iter: int = 1000,
         reference_index: int | None = None,  # None: the last background topic (R pins topic K)
+        # Gated Σ M-step: "factored", the maximum-likelihood covariance of the allowed
+        # sets (_factored_gated_sigma; PD on every one), or "pairwise", each entry from
+        # the documents sharing its pair (the method before 0.2.0; can be indefinite).
+        gated_sigma: str = "factored",
     ) -> None:
         if K < 1:
             raise ValueError(f"K must be >= 1, got {K}")
@@ -598,6 +708,9 @@ class OnlineSTM(VIModel):
             raise ValueError(f"sigma_init must be > 0, got {sigma_init}")
         if gamma_prior not in ("pooled", "ridge"):
             raise ValueError(f"gamma_prior must be 'pooled' or 'ridge', got {gamma_prior!r}")
+        if gated_sigma not in ("factored", "pairwise"):
+            raise ValueError(
+                f"gated_sigma must be 'factored' or 'pairwise', got {gated_sigma!r}")
         if gamma_prior_max_iter < 1:
             raise ValueError(
                 f"gamma_prior_max_iter must be >= 1, got {gamma_prior_max_iter}")
@@ -659,6 +772,7 @@ class OnlineSTM(VIModel):
                           else 1.0)
         self.sigma_init = float(sigma_init)
         self.gamma_prior = str(gamma_prior)
+        self.gated_sigma = str(gated_sigma)
         self.gamma_prior_max_iter = int(gamma_prior_max_iter)
         # The reference topic (η pinned at 0). R's stm pins topic K, the last
         # anchor of its spectral init; here the last background topic, which is
@@ -724,6 +838,12 @@ class OnlineSTM(VIModel):
         softmax-saturation boundary and Sigma blow up.
         """
         return self._reference
+
+    def _free_background(self) -> np.ndarray:
+        """Background topic ids other than the reference, ascending."""
+        bg = np.asarray(self._effective_partition().background_indices(), dtype=np.int64)
+        ref = self._reference_index()
+        return bg if ref is None else bg[bg != ref]
 
     def initialize_global(self, data_summary: Any | None) -> dict[str, np.ndarray]:
         """Init λ; Γ = 0; Σ = sigma_init.
@@ -809,6 +929,9 @@ class OnlineSTM(VIModel):
         - XtX, XtMu: P×P and P×K cross-products for Γ ridge regression
         - residual_outer_stat: (K,K) outer-product scatter for full Σ sample cov
         - n_pairs_stat: (K,K) per-pair support count (docs where both topics free)
+        - bg_scatter_groups_stat: (G, nb, nb) the background block of the residual
+          scatter, summed over each group's documents (nb = free background topics);
+          the factored gated Σ M-step's per-group regression needs it
         - n_docs_per_topic: K-vector per-topic doc count (drives the Γ lazy rule)
         - doc_loglik_sum: data log-lik term at MAP (for ELBO)
         - doc_eta_kl_sum: KL(N(η̂, ν_d) || N(Γx, Σ)) (for ELBO)
@@ -856,6 +979,12 @@ class OnlineSTM(VIModel):
         n_docs = 0
 
         ref = self._reference_index()
+        # Free background topics (the reference excluded), in index order, and each
+        # group's background scatter over them (the factored Σ M-step, update_global).
+        bfree = self._free_background()
+        nb = len(bfree)
+        bg_scatter_groups = np.zeros((G, nb, nb), dtype=np.float64)
+        group_pos = {g: gi for gi, g in enumerate(group_order)}
 
         for doc in rows:
             allowed = part.allowed_indices(doc.groups)
@@ -905,6 +1034,14 @@ class OnlineSTM(VIModel):
             contrib = np.outer(resid, resid) + nu_d[np.ix_(af, af)]
             residual_outer[np.ix_(af, af)] += contrib
             n_pairs[np.ix_(af, af)] += 1.0
+            if G and nb and doc.groups:
+                # allowed is background-first and sorted, so the free background
+                # topics are the first nb entries of af.
+                bb = contrib[:nb, :nb]
+                for g in doc.groups:
+                    gi = group_pos.get(g)      # a label with no foreground block: none
+                    if gi is not None:
+                        bg_scatter_groups[gi] += bb
             n_docs_per_topic[af] += 1.0
 
             doc_loglik += float(np.sum(doc.counts * np.log(q_w)))
@@ -931,6 +1068,7 @@ class OnlineSTM(VIModel):
             "MuSq": MuSq,
             "residual_outer_stat": residual_outer,
             "n_pairs_stat": n_pairs,
+            "bg_scatter_groups_stat": bg_scatter_groups,
             "n_docs_per_topic": n_docs_per_topic,
             "doc_loglik_sum": np.array(doc_loglik),
             "doc_eta_kl_sum": np.array(doc_eta_kl),
@@ -951,9 +1089,18 @@ class OnlineSTM(VIModel):
             Γ_new = (1-ρ)·Γ + ρ·Γ̂                         # stochastic-EM ρ-blend
         Σ:  supported[i,j] = N_ij >= min_pair_support      # observed vs lazy-kept
             mle_ij          = S_ij / N_ij  on supported     # per-pair sample covariance
+                              (gated, gated_sigma="factored": the factored MLE,
+                               _factored_gated_sigma, in place of S_ij / N_ij)
             R_ij            = clip(mle_ij / sqrt(mle_ii·mle_jj), -1, 1)  # -> correlation
             R_target[i,j]   = R_ij on supported, else Σ_ij  # unsupported: lazy-keep
             Σ_new           = (1-ρ)·Σ + ρ·R_target, diag pinned to 1 (unconditionally)
+
+        That is the unit-diagonal model; the free covariance (the default) keeps
+        mle_ii on the diagonal and mle_ij off it. With topic_blocks, the default
+        gated_sigma="factored" takes mle from _factored_gated_sigma, the maximum-
+        likelihood covariance of the allowed sets (positive definite on every one;
+        issue #19); the rest of this note is the per-pair path (gated_sigma=
+        "pairwise").
 
         The gated per-pair M-step stitches Σ from inconsistent document subsets, so
         cross-group pairs with fewer than min_pair_support co-activating documents
@@ -1043,9 +1190,22 @@ class OnlineSTM(VIModel):
         # lazy-kept, so an absent group's entries do not decay.
         S = target_stats["residual_outer_stat"]
         N = target_stats["n_pairs_stat"]
-        supported = N >= self.min_pair_support
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mle = np.where(supported, S / np.where(N > 0, N, 1.0), 0.0)
+        if self.topic_blocks is not None and self.topic_blocks.foreground \
+                and self.gated_sigma == "factored":
+            # Gated: the factored-likelihood MLE (_factored_gated_sigma), PD on every
+            # allowed set. The models below then read it as they read the per-pair
+            # estimate; their clip is a no-op on it.
+            bgs = target_stats.get("bg_scatter_groups_stat")
+            if bgs is None:
+                raise ValueError("gated_sigma='factored' needs the bg_scatter_groups_stat "
+                                 "statistic (local_update provides it), or use "
+                                 "gated_sigma='pairwise'")
+            mle, supported = _factored_gated_sigma(
+                S, N, bgs, Sigma, part, self._free_background(), self.min_pair_support)
+        else:
+            supported = N >= self.min_pair_support
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mle = np.where(supported, S / np.where(N > 0, N, 1.0), 0.0)
         # empirical std used ONLY to standardize (never stored as the prior variance)
         diag_var = np.diag(mle).copy()
         std = np.sqrt(np.where(diag_var > 0.0, diag_var, 1.0))

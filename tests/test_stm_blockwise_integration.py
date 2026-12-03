@@ -87,3 +87,36 @@ def test_nongated_sigma_is_unit_diagonal_correlation():
     np.testing.assert_allclose(np.diag(Sig), 1.0, atol=1e-12)
     assert np.all(np.abs(Sig) <= 1.0 + 1e-9)
     assert np.linalg.eigvalsh(Sig).min() > -1e-9    # PD (no free pairs to break it)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("free", [True, False])
+def test_factored_sigma_stays_pd_where_the_pairwise_one_does_not(free):
+    # Six groups of 4-40% of the documents. On this corpus (seed 1) the per-pair
+    # gated M-step left an allowed set's Σ indefinite during the fit under either
+    # Σ model (smallest eigenvalue -0.08 free, -0.06 unit diagonal); the factored one
+    # (the default) keeps every allowed set positive definite at every iteration and
+    # recovers every planted topic.
+    docs, part, _, beta = gated_ln_corpus(
+        group_weights={"A": .40, "B": .25, "C": .15, "D": .10, "E": .06, "F": .04},
+        fg_per_group=4, bg_k=10, V=400, D=3000, doc_len=80, seed=1)
+    m = OnlineSTM(K=part.K, vocab_size=400, P=1, random_seed=42, topic_blocks=part,
+                  min_pair_support=5, reference_topic=True, estimate_sigma_diagonal=free)
+    ref = m._reference_index()
+    bg = [i for i in part.background_indices() if i != ref]
+    allowed = [np.array(bg + list(part.block_indices(g))) for g in part.groups]
+    gp = m.initialize_global({"spectral_beta": beta})
+    rng = np.random.default_rng(42); scale = len(docs) / 120
+    worst = np.inf
+    for t in range(200):
+        idx = rng.choice(len(docs), size=120, replace=False)
+        stats = m.local_update([docs[i] for i in idx], gp)
+        scaled = {k: (v * scale if isinstance(v, np.ndarray) and k.endswith("stat")
+                      else v) for k, v in stats.items()}
+        gp = m.update_global(gp, scaled, learning_rate=(t + 64) ** -0.7)
+        worst = min(worst, min(np.linalg.eigvalsh(gp["Sigma"][np.ix_(a, a)]).min()
+                               for a in allowed))
+    assert worst > 0.1, f"an allowed set's Σ reached eigenvalue {worst}"
+    bhat = gp["lambda"] / gp["lambda"].sum(axis=1, keepdims=True)
+    assert planted_recovery(bhat, beta) == part.K
+    assert foreground_recovers_group(bhat, part, "F", beta)

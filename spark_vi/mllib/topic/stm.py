@@ -1351,6 +1351,13 @@ def _anchor_floor_converter(value):
     return value
 
 
+def _gated_sigma_converter(value):
+    value = TypeConverters.toString(value)
+    if value not in {"factored", "pairwise"}:
+        raise ValueError(f"gatedSigma must be 'factored' or 'pairwise', got {value!r}")
+    return value
+
+
 def _gamma_prior_converter(value):
     value = TypeConverters.toString(value)
     if value not in {"pooled", "ridge"}:
@@ -1366,7 +1373,7 @@ _STM_DEFAULTS = dict(
     topicDistributionCol="topicDistribution",
     covariatesCol="covariates", covariateFormula="", maxLevels=10_000,
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
-    sigmaRidge=1e-6, minPairSupport=1, gammaPrior="pooled",
+    sigmaRidge=1e-6, minPairSupport=1, gammaPrior="pooled", gatedSigma="factored",
     lbfgsMaxIter=500, lbfgsTol=1e-4,
     referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
@@ -1455,6 +1462,16 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         "the first covariate column, the intercept, unpenalized) or 'ridge' "
         "(least squares with sigmaRidge added to X'X, the method before 0.2.0)",
         typeConverter=_gamma_prior_converter)
+    gatedSigma = Param(
+        Params._dummy(), "gatedSigma",
+        "the Sigma M-step of a gated fit (topicBlocks): 'factored' (default; the "
+        "maximum-likelihood covariance of the documents' allowed sets, factored as "
+        "monotone missing data, positive definite on every allowed set; foreground "
+        "blocks of different groups conditionally independent given the background) "
+        "or 'pairwise' (each entry from the documents sharing the pair, the method "
+        "before 0.2.0; it can leave an allowed set's covariance indefinite). "
+        "No effect without topicBlocks (docs/design/stm.md)",
+        typeConverter=_gated_sigma_converter)
     referenceTopicIndex = Param(
         Params._dummy(), "referenceTopicIndex",
         "the topic held at eta = 0 with referenceTopic; must be a background topic. "
@@ -1470,7 +1487,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
     minPairSupport = Param(
         Params._dummy(), "minPairSupport",
         "documents that must share a topic pair before Sigma's off-diagonal entry "
-        "for the pair is estimated (below it the entry stays 0)",
+        "for the pair is estimated (below it the entry stays 0). With "
+        "gatedSigma='factored', the documents a group needs in a batch before its "
+        "block is re-estimated (below it, its regression on the background is kept)",
         typeConverter=TypeConverters.toInt)
     lbfgsMaxIter = Param(
         Params._dummy(), "lbfgsMaxIter",
@@ -1685,6 +1704,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         sigmaInit: float | None = None,
         sigmaRidge: float = 1e-6,
         gammaPrior: str = "pooled",
+        gatedSigma: str = "factored",
         referenceTopicIndex: int | None = None,
         minPairSupport: int = 1,
         lbfgsMaxIter: int = 500,
@@ -1814,7 +1834,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         model = OnlineSTM(
             K=int(g("k")), vocab_size=vocab_size, P=len(names),
             sigma_init=self._get_or_none("sigmaInit"), sigma_ridge=g("sigmaRidge"),
-            gamma_prior=g("gammaPrior"),
+            gamma_prior=g("gammaPrior"), gated_sigma=g("gatedSigma"),
             reference_index=self._get_or_none("referenceTopicIndex"),
             min_pair_support=int(g("minPairSupport")),
             lbfgs_max_iter=g("lbfgsMaxIter"), lbfgs_tol=g("lbfgsTol"),
@@ -1958,6 +1978,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
             "sigma_init": float(model.sigma_init),
             "gamma_prior": model.gamma_prior,
+            "gated_sigma": model.gated_sigma,
             "reference_index": model._reference_index(),
             "estimate_global_scale": bool(g("estimateGlobalScale")),
             "global_scale_step_cap": float(g("globalScaleStepCap")),
