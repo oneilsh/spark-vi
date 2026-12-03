@@ -1,5 +1,106 @@
 # Results: spark-vi STM vs R `stm` on poliblog5k
 
+## 2026-12-01 (#8): the anchor-candidate rule
+
+PR #6 found the dense spectral init's candidate floor (terms at least as frequent as
+the average term) to be the largest remaining difference from R on poliblog5k, and
+the document-frequency floor (5 documents), which picks R's anchors there, to fail on
+the tests' planted corpora. This run asks why, on two real corpora and the planted
+ones. Same machine; one BLAS thread per worker.
+
+**What R does** (`spectral.R`, `STMinit.R`): every term whose row of the gram matrix
+has mass is a candidate; the only frequency rule is `maxV` (the 10,000 most frequent
+terms). There is no treatment of rare terms: R relies on the vocabulary being pruned
+first (`prepDocuments`). poliblog5k's vocabulary keeps only terms in 51 or more of the
+5,000 posts, so R's rule there is the document-frequency floor at any value up to 51.
+
+**Real corpora** (`corpora.py`, R via `fit_r_corpus.R`, which also writes R's anchors
+from `stm:::fastAnchor` and its Γ): spark-vi full batch, at most 40 iterations at
+ELBO tolerance 1e-4, the defaults otherwise, from the spectral init under each rule;
+"rinit" is R's own initialization. NPMI: top 10 words, pairs in at least 3 reference
+documents, median over topics. Held-out: per-token log-likelihood of 30% of each
+document's tokens, θ inferred from the other 70% by OnlineSTM's E-step with each
+fit's β (as means), Γ and Σ, the same procedure for R's fit; 2,000 reference
+documents. poliblog5k has no test split, so its NPMI and held-out documents are the
+training posts; 20 Newsgroups' are the test split.
+
+poliblog5k (K = 20, `~ rating + s(day)`; R: 20 EM iterations; anchors in 51-363
+documents, median 72; NPMI 0.136; held-out -6.8586; topic entropy 9.00):
+
+| run | anchors: df min / median | R's anchors | init JSD to R's init | JSD to R | pairs < 0.2 | effect corr | slope | NPMI | held-out / token | topic entropy | largest share | iterations |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rinit | 51 / 72 | 20 of 20 | 0 | 0.016 | 20 | 1.00 | 0.91 | 0.140 | -6.8656 | 8.70 | 0.34 | 24 |
+| **marginal floor** (default) | 75 / 202 | 5 of 20 | 0.073 | 0.226 | 8 | 0.75 | 0.68 | **0.157** | -6.8764 | 8.66 | 0.34 | 26 |
+| df ≥ 5 (= R's rule here) | 51 / 72 | 20 of 20 | 0.003 | **0.020** | 20 | 1.00 | 0.92 | 0.141 | **-6.8664** | 8.72 | 0.33 | 24 |
+
+20 Newsgroups (training split, 10,965 posts, 5,000 terms in 5 to half of the posts,
+742,271 tokens; K = 20, `~ group`, the newsgroup as a 20-level factor; effects are the
+19 indicator coefficients on matched topics; R: 72 EM iterations, 231 s; anchors in
+8-70 documents, median 30: "mandatory", "winners", "exclusive", "pmfq", "prevented",
+"announce", ...; NPMI 0.287; held-out -7.2630; topic entropy 9.49):
+
+| run | anchors: df min / median | R's anchors | init JSD to R's init | JSD to R | pairs < 0.2 | effect corr | slope | NPMI | held-out / token | topic entropy | largest share | iterations |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rinit | 8 / 30 | 20 of 20 | 0 | 0.117 | 16 | 0.93 | 0.94 | 0.299 | -7.3154 | 8.99 | 0.45 | 27 |
+| **marginal floor** (default) | 38 / 69 | 0 of 20 | 0.064 | 0.279 | 5 | 0.61 | 0.59 | **0.300** | **-7.2526** | 9.28 | 0.44 | 27 |
+| df ≥ 5 (= R's rule here) | 8 / 30 | 20 of 20 | 0.064 | **0.165** | 13 | 0.85 | 0.80 | 0.282 | -7.2909 | 9.09 | 0.43 | 25 |
+| df ≥ 20 | 25 / 32 | 16 of 20 | 0.063 | 0.202 | 10 | 0.83 | 0.78 | 0.282 | -7.2883 | 9.10 | 0.44 | 26 |
+| df ≥ 50 | 50 / 68 | 2 of 20 | 0.060 | 0.232 | 8 | 0.72 | 0.68 | 0.282 | -7.2795 | 9.11 | 0.46 | 24 |
+
+**Planted corpora** (`anchors.py`; the init alone, planted topics recovered at the
+tests' 0.5 and 0.4 thresholds; "noise words" are terms no planted topic uses beyond
+the rows' floor mass; "any" is R's rule):
+
+| corpus | rule | recovered (0.5) | (0.4) | candidates | anchor df min / median | noise-word anchors | noise words (df median) |
+|---|---|---|---|---|---|---|---|
+| ehr K_rare=6 V=120 (test_spectral_init), K=12 | mean | 5 of 6 | 6 | 61 of 120 | 92 / 106 | 0 of 12 | 0 (0) |
+| ehr K_rare=6 V=120 (test_spectral_init), K=12 | df5 | 6 of 6 | 6 | 120 of 120 | 32 / 98 | 0 of 12 | 0 (0) |
+| ehr K_rare=6 V=120 (test_spectral_init), K=12 | any | 6 of 6 | 6 | 120 of 120 | 32 / 98 | 0 of 12 | 0 (0) |
+| ehr K_rare=8 V=300 (test_stm_hardening), K=40 | mean | 7 of 8 | 8 | 105 of 300 | 148 / 184 | 0 of 40 | 6 (0) |
+| ehr K_rare=8 V=300 (test_stm_hardening), K=40 | df5 | 0 of 8 | 6 | 294 of 300 | 30 / 62 | 0 of 40 | 6 (0) |
+| ehr K_rare=8 V=300 (test_stm_hardening), K=40 | any | 1 of 8 | 6 | 295 of 300 | 1 / 62 | 1 of 40 | 6 (0) |
+| gated_ln V=200 (test_stm_blockwise_integration), K=14 | mean | 14 of 14 | 14 | 77 of 200 | 1035 / 1066 | 0 of 6 | 95 (4) |
+| gated_ln V=200 (test_stm_blockwise_integration), K=14 | df5 | 2 of 14 | 5 | 142 of 200 | 5 / 6 | 5 of 6 | 95 (4) |
+| gated_ln V=200 (test_stm_blockwise_integration), K=14 | any | 0 of 14 | 0 | 198 of 200 | 1 / 1 | 6 of 6 | 95 (4) |
+| gated_ln V=200, ungated init, K=14 | mean | 14 of 14 | 14 | 77 of 200 | 971 / 1044 | 0 of 14 | 95 (4) |
+| gated_ln V=200, ungated init, K=14 | df5 | 2 of 14 | 3 | 142 of 200 | 5 / 5 | 13 of 14 | 95 (4) |
+| gated_ln V=200, ungated init, K=14 | any | 1 of 14 | 3 | 198 of 200 | 1 / 2 | 14 of 14 | 95 (4) |
+| gated_ln, ungated init, vocabulary pruned to df >= 20 (105 words) | mean | 14 of 14 | 14 | 77 of 105 | 971 / 1038 | 0 of 14 | 0 (0) |
+| gated_ln, ungated init, vocabulary pruned to df >= 20 (105 words) | df5 | 14 of 14 | 14 | 105 of 105 | 67 / 1012 | 0 of 14 | 0 (0) |
+| gated_ln, ungated init, vocabulary pruned to df >= 20 (105 words) | any | 14 of 14 | 14 | 105 of 105 | 67 / 1012 | 0 of 14 | 0 (0) |
+
+Reading it:
+
+- **Why R's rule did well on poliblog5k and badly on the planted corpora: the
+  vocabulary.** poliblog5k has no rare terms (none in fewer than 51 posts); R's rule
+  picks R's anchors there and reproduces R's fit (0.020). `gated_ln_corpus` has 95 of
+  its 200 terms used by no topic, each in about 4 of 2,000 documents: their rows are
+  estimated from a handful of documents, look pure, and win the greedy search (2 of
+  14 recovered with df ≥ 5, 0-1 with R's rule). Pruned to terms in at least 20
+  documents, as R's users prune, every rule recovers all 14. (PR #6 described these
+  noise words as occurring in many documents; they occur in very few.) On
+  `synthetic_ehr_corpus` with K = 40 for 8 planted topics the failure is different:
+  the anchors are planted signature terms (30 or more documents), and the surplus
+  anchors split topics; at K = 12 for 6, df ≥ 5 recovers more (6 of 6 against 5).
+- **The planted corpora are not unrealistic in this respect.** On 20 Newsgroups,
+  pruned at 5 documents, R picks rare, non-topical anchors too (median 30 documents,
+  "pmfq", "mandatory"). The planted corpora's signature terms are not rare (about
+  1,000 documents each in `gated_ln_corpus`). They are left unchanged.
+- **Agreement with R and topic quality point different ways.** R's rule reproduces
+  R (poliblog5k 0.020, 20 Newsgroups 0.165, against 0.226 and 0.279). The marginal
+  floor gives the more coherent topics on both corpora (NPMI 0.157 against 0.141;
+  0.300 against 0.282, above R's own 0.136 and 0.287) and the better held-out
+  likelihood on 20 Newsgroups' test split (-7.253 against -7.291; R's -7.263), but
+  the worse one on poliblog5k's training posts (-6.876 against -6.866; R's -6.859).
+- **Decision: the marginal floor stays the dense default**; the document-frequency
+  floor is the option (`spectralAnchorFloor="docFreq"`, now reachable on the dense
+  path from the MLlib stage; `spectralMinDocFreq=1` is R's rule). The marginal floor
+  is robust to rare terms in an unpruned vocabulary, which R's rule is not, and was as
+  good or better on quality in three of the four real-corpus comparisons; matching
+  R's anchors buys agreement with R at the cost of quality where the vocabulary has
+  rare terms. Users who prune their vocabulary as R's examples do and want R's fit
+  should take the option.
+
 ## 2026-12-01 (#9): R's starting Σ, Γ prior, reference topic, and optimizer cap
 
 The defaults now follow R in four more places: Σ starts at 20 I (`sigmaInit`

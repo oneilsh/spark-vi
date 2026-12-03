@@ -94,6 +94,10 @@ python benchmarks/stm_r_comparison/compare.py OUT/r_spectral --candidate OUT/r_l
   spectral initialization), compared with the R fit.
 - `synthetic.py`, `fit_r_synthetic.R`: corpora drawn from the STM itself, fitted by R
   and by spark-vi variants, scored against the truth and against R.
+- `anchors.py`: the spectral init's anchor-candidate rules on the planted corpora of
+  spark-vi's tests.
+- `corpora.py`, `fit_r_corpus.R`: R and spark-vi on poliblog5k and 20 Newsgroups
+  under each anchor rule, with agreement, NPMI coherence and held-out likelihood.
 - `estep_check.py`: how often the per-document optimizer's iteration cap and
   tolerance bind at a fitted model.
 - `run.sh`: every run behind `results.md`.

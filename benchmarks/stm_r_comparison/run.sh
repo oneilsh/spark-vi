@@ -95,3 +95,12 @@ cmp "$R" --label i9-full-batch --subsample 1.0 --iters 100
 python "$HERE/estep_check.py" "$R/sparkvi-i7-default.npz" 1000 | tee -a "$OUT/summary.md"
 python "$HERE/synthetic.py" fit "$OUT/s1" 12 corpus corpus+siginit1+ridge+ref_first | tee -a "$OUT/summary.md"
 python "$HERE/synthetic.py" fit "$OUT/s2" 20 corpus corpus+siginit1+ridge+ref_first | tee -a "$OUT/summary.md"
+
+# ---- 2026-12-01 (#8): the anchor-candidate rule -----------------------------------
+python "$HERE/anchors.py" | tee -a "$OUT/summary.md"
+python "$HERE/corpora.py" make poliblog "$OUT/pb"
+python "$HERE/corpora.py" make ng "$OUT/ng"
+Rscript "$HERE/fit_r_corpus.R" "$OUT/pb" 20 "~ rating + s(day)"
+Rscript "$HERE/fit_r_corpus.R" "$OUT/ng" 20 "~ group"
+python "$HERE/corpora.py" fit "$OUT/pb" 20 rinit mean df5 | tee -a "$OUT/summary.md"
+python "$HERE/corpora.py" fit "$OUT/ng" 20 rinit mean df5 df20 df50 | tee -a "$OUT/summary.md"
