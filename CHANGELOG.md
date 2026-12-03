@@ -45,6 +45,8 @@ change is listed here.
   `concentration_recovery`).
 
 ### Added
+- `OnlineSTMEstimator(gammaPrior=..., referenceTopicIndex=...)` and `OnlineSTM(gamma_prior=...,
+  gamma_prior_max_iter=..., reference_index=...)` (#9).
 - `OnlineSTMEstimator(spectralScale=...)` / `OnlineSTM(spectral_scale=...)`: start the
   variational topics at the spectral initialization scaled to the corpus (about
   tokens / K pseudo-counts per topic) instead of 100, so the first E-step reads the
@@ -81,6 +83,31 @@ change is listed here.
   with `LocalRunner` and no Spark.
 
 ### Changed
+- STM follows R's `stm` in four more defaults (#9). Fitted STM results change slightly
+  (poliblog5k, full batch: median matched JSD to R 0.233 -> 0.226; minibatch SVI
+  0.185 -> 0.210, within the spread of nearby optima, see the benchmark):
+  - **The reference topic is the last topic** (the last background topic with
+    `topicBlocks`), as R pins topic K, the last anchor; it was topic 0.
+    `referenceTopicIndex` / `reference_index` picks another. **Saved-model
+    semantics:** Γ's zero column, and Σ's inert row and column, are now the last
+    topic's, and Γ's other columns are log-odds against it. The fit records the index
+    (`stm_hardening.reference_index`); `OnlineSTMModel.transform` reads it, and a model
+    saved before 0.2.0, which records none, keeps topic 0.
+  - **Γ's M-step is R's Bayesian regression** (`gammaPrior="pooled"`): per topic, a
+    variational linear regression with a learned precision shared by the
+    coefficients (the intercept unpenalized), R's `vb.variational.reg`.
+    `gammaPrior="ridge"` is the previous least squares with `sigmaRidge`.
+  - **Σ starts at 20 I** under the free covariance, R's start (`sigmaInit` unset; 1
+    under the correlation-based Σ models, as before).
+  - **The per-document optimizer's cap is 500 iterations**, R's (`lbfgsMaxIter`; was
+    50). It does not bind on poliblog5k (median 16 iterations, max 35).
+  The full-batch convergence tolerance (1e-4) and the per-document cold start are
+  kept; `docs/design/stm.md` says why.
+- `sigmaRidge`'s description said it was added to Σ's diagonal; it is the ridge of
+  Γ's least-squares update, and never touched Σ.
+- `OnlineSTM`'s `local_update` adds a `MuSq` statistic (each topic's sum of squared
+  document modes), which the pooled Γ update needs; code that calls `update_global`
+  with its own statistics must supply it, or use `gamma_prior="ridge"`.
 - STM: Σ is a free covariance by default, as in R's `stm` (`opt.sigma` at its
   default `sigma.prior = 0`): `OnlineSTMEstimator(estimateSigmaDiagonal=True)`, and
   `OnlineSTM(estimate_sigma_diagonal=None)` resolves to it. Before, Σ was a

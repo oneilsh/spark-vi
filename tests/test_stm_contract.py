@@ -29,7 +29,8 @@ def test_canonical_collapse_update_global_matches_original_formulas():
     V, P, K = 6, 2, 4
     docs = _docs(rng, 8, V, P, lambda i: frozenset())
     # reference_topic=False: pins the non-reference closed forms (reference path covered in test_stm_reference.py)
-    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=None, reference_topic=False)
+    model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=None, reference_topic=False,
+                      gamma_prior="ridge")
     gp0 = model.initialize_global(None)
     stats = model.local_update(list(docs), gp0)
     out = model.update_global(gp0, stats, 0.5)
@@ -129,7 +130,7 @@ def test_present_group_block_updates_via_block_formula():
             + _docs(rng, 4, V, P, lambda i: frozenset({"rare"})))
     # The unit-diagonal correlation (the gated stabilizer) is the Σ model pinned here.
     model = OnlineSTM(K=K, vocab_size=V, P=P, random_seed=1, topic_blocks=part,
-                      estimate_sigma_diagonal=False)
+                      estimate_sigma_diagonal=False, gamma_prior="ridge")
     gp = model.initialize_global(None)
     stats = model.local_update(docs, gp)
     assert stats["n_docs_per_topic"][2] == 4.0  # precondition: 'rare' present
@@ -194,8 +195,9 @@ class TestInitializeGlobal:
         assert gp["eta"].shape == ()
         assert gp["Gamma"].shape == (2, 4)
         assert gp["Sigma"].shape == (4, 4)
-        # Sigma starts at sigma_init * I (full (K,K) covariance).
-        np.testing.assert_allclose(gp["Sigma"], np.eye(4) * 1.0)
+        # Sigma starts at sigma_init * I (full (K,K) covariance): R's 20 I under
+        # the default free covariance.
+        np.testing.assert_allclose(gp["Sigma"], np.eye(4) * 20.0)
         # Gamma starts at zeros (covariates have no effect at init).
         np.testing.assert_allclose(gp["Gamma"], np.zeros((2, 4)))
 
@@ -209,7 +211,8 @@ class TestGetMetadata:
     def test_returns_K_V_P(self):
         m = OnlineSTM(K=5, vocab_size=100, P=3)
         md = m.get_metadata()
-        assert md == {"K": 5, "V": 100, "P": 3, "min_pair_support": 1}
+        assert md == {"K": 5, "V": 100, "P": 3, "min_pair_support": 1,
+                      "reference_index": 4}
 
     def test_returns_configured_min_pair_support(self):
         m = OnlineSTM(K=5, vocab_size=100, P=3, min_pair_support=10)
@@ -283,6 +286,7 @@ class TestUpdateGlobal:
             "XtX": np.eye(2) * 100.0,
             "XtX_groups": np.zeros((0, 2, 2)),          # no foreground groups
             "XtMu": np.array([[1.0, -1.0, 0.5], [0.5, 0.0, -0.5]]),
+            "MuSq": np.array([4.0, 3.0, 2.0]),
             # Full-cov residual scatter (K,K, SPD-ish) + per-pair support.
             "residual_outer_stat": np.array([[5.0, 1.0, 0.5],
                                              [1.0, 3.0, 0.2],
@@ -313,6 +317,7 @@ class TestUpdateGlobal:
 
     def test_gamma_solves_ridge_regression(self):
         m, gp, target = self._make_state_with_stats()
+        m.gamma_prior = "ridge"
         gp_new = m.update_global(gp, target, learning_rate=1.0)
         # Γ̂ = (XᵀX + ridge·I)⁻¹ Xᵀμ.
         ridge = m.sigma_ridge
@@ -320,6 +325,17 @@ class TestUpdateGlobal:
             target["XtX"] + ridge * np.eye(2), target["XtMu"]
         )
         np.testing.assert_allclose(gp_new["Gamma"], expected_Gamma)
+
+    def test_gamma_default_is_r_pooled_regression(self):
+        from spark_vi.models.topic.stm import _pooled_gamma
+        m, gp, target = self._make_state_with_stats()
+        assert m.gamma_prior == "pooled"
+        gp_new = m.update_global(gp, target, learning_rate=1.0)
+        free = [k for k in range(3) if k != m._reference_index()]
+        expected = _pooled_gamma(target["XtX"], target["XtMu"][:, free],
+                                 target["MuSq"][free],
+                                 target["n_docs_per_topic"][free])
+        np.testing.assert_allclose(gp_new["Gamma"][:, free], expected)
 
     def test_sigma_sample_covariance(self):
         # The default Σ model, a free covariance as R's opt.sigma: the per-pair
@@ -465,3 +481,17 @@ class TestIterationDiagnostics:
         d = m.iteration_diagnostics(gp)
         assert "sigma_cond" not in d and "max_abs_offdiag_corr" not in d
         assert "sigma_eig_min" in d and "sigma_eig_max" in d  # kept
+
+
+def test_pooled_gamma_matches_r_vb_variational_reg():
+    """_pooled_gamma reproduces R stm 1.3.10's vb.variational.reg (STMmu.R) from
+    the sufficient statistics alone. Reference values: stm:::vb.variational.reg(Y,
+    X) on this design, run in R 4.3.3."""
+    from spark_vi.models.topic.stm import _pooled_gamma
+    rng = np.random.default_rng(7)
+    N = 60
+    X = np.column_stack([np.ones(N), rng.normal(size=(N, 3))])
+    Y = X @ np.array([0.5, 1.0, 0.0, -0.3]) + rng.normal(size=N)
+    w = _pooled_gamma(X.T @ X, (X.T @ Y)[:, None], np.array([Y @ Y]), np.array([N]))
+    np.testing.assert_allclose(
+        w[:, 0], [0.5734522568, 1.3782219746, 0.0233340165, -0.2827025517], atol=1e-9)

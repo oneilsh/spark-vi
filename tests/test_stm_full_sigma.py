@@ -84,6 +84,7 @@ def test_nongated_recovers_planted_correlated_sigma():
         "XtX": np.full((P, P), float(D)),
         "XtX_groups": np.zeros((0, P, P)),
         "XtMu": np.zeros((P, K)),
+        "MuSq": np.zeros(K),
         "residual_outer_stat": residual_outer,
         "n_pairs_stat": n_pairs,
         "n_docs_per_topic": np.full(K, float(D)),
@@ -127,6 +128,7 @@ def test_free_offdiagonal_gets_zero_precision_completion():
         "XtX": np.eye(P),
         "XtX_groups": np.zeros((0, P, P)),
         "XtMu": np.zeros((P, K)),
+        "MuSq": np.zeros(K),
         "residual_outer_stat": S,
         "n_pairs_stat": n_pairs,
         "n_docs_per_topic": np.array([5.0, 5.0, 5.0]),
@@ -200,7 +202,10 @@ def test_nongated_e2e_offdiagonal_sign():
         docs.append(STMDocument(indices=idx, counts=counts_full[idx].astype(float),
                                 length=int(counts_full.sum()),
                                 x=np.array([1.0]), groups=frozenset()))
-    m = OnlineSTM(K=K, vocab_size=V, P=P, reference_topic=False)
+    # sigma_init=1: the test reads one M-step from a unit prior. Without a reference
+    # topic the prior alone holds eta's level, and under the free covariance's default
+    # start (R's 20 I) that weak prior lets the simplex degeneracy dominate one step.
+    m = OnlineSTM(K=K, vocab_size=V, P=P, reference_topic=False, sigma_init=1.0)
     gp = m.initialize_global(None)
     gp["lambda"] = beta * 200.0  # seed beta near truth so the E-step is informative
     gp["Gamma"] = np.zeros((P, K))
@@ -325,6 +330,7 @@ def test_marginals_are_spd_block_structured_full_sigma():
         "XtX": np.full((1, 1), float(D)),
         "XtX_groups": [np.full((1, 1), float(D)) for _ in part.groups],
         "XtMu": np.zeros((1, K)),
+        "MuSq": np.zeros(K),
         "residual_outer_stat": S,
         "n_pairs_stat": N,
         "n_docs_per_topic": np.full(K, float(D)),

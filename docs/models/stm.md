@@ -40,9 +40,10 @@ z_{dn} \sim \mathrm{Cat}(\theta_d), \qquad w_{dn} \sim \mathrm{Cat}(\beta_{z_{dn
 
 \(\Gamma\) (\(P \times K\)) carries the covariate effects on prevalence and \(\Sigma\)
 the topic correlations. The topics \(\beta\) are shared by all documents (prevalence
-covariates only; content covariates are not implemented). Topic 0 is a reference with
-\(\eta_{d0} = 0\), which removes the softmax's translation freedom, so its column of
-\(\Gamma\) is 0 and the other columns are log-odds relative to it.
+covariates only; content covariates are not implemented). The last topic is a reference
+with \(\eta_{d,K-1} = 0\), as in R's `stm`, which removes the softmax's translation
+freedom, so its column of \(\Gamma\) is 0 and the other columns are log-odds relative
+to it. (Before 0.2.0 the reference was topic 0; a model saved then keeps it.)
 
 Each document's \(\eta_d\) is fitted by L-BFGS to its posterior mode and given a
 Laplace (Gaussian) approximation there; the topics are updated by a natural-gradient
@@ -66,11 +67,13 @@ initialization).
 | `covariateFormula` | empty | an R-style formula over the DataFrame's columns instead |
 | `categoricalCols`, `maxLevels` | auto, 10,000 | formula columns treated as factors, and their level cap |
 | `spectralInit`, `spectralMethod` | on, `auto` | anchor-word initialization of the topics ([spectral init](../design/spectral-init.md)) |
-| `referenceTopic` | on | pin topic 0's \(\eta\) at 0 |
+| `referenceTopic`, `referenceTopicIndex` | on, the last topic | pin one topic's \(\eta\) at 0: the last (background) topic, as R's `stm` |
 | `estimateSigmaDiagonal` | on (off with `topicBlocks`) | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal, the default of gated fits |
 | `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
 | `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated |
-| `lbfgsMaxIter`, `lbfgsTol` | 50, 1e-4 | the per-document optimization |
+| `lbfgsMaxIter`, `lbfgsTol` | 500, 1e-4 | the per-document optimization (500 is R's cap) |
+| `sigmaInit` | 20 (free covariance), else 1 | \(\Sigma\)'s start, \(\sigma I\); R starts at \(20 I\) |
+| `gammaPrior`, `sigmaRidge` | `pooled`, 1e-6 | \(\Gamma\)'s update: R's Bayesian regression with a learned shrinkage of the coefficients (`pooled`), or least squares with a ridge (`ridge`) |
 | `topicBlocks`, `docGroupCol` | none | gated topic blocks per document group |
 | `seed` | none | minibatch sampling and initialization |
 

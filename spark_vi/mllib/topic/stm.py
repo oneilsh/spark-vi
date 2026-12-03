@@ -227,7 +227,7 @@ def _welford_variance(n, M2, *, reference=None):
 
 def corpus_eta_variance_gated(
     docs, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None,
 ):
     """Driver-side (in-memory) empirical per-topic variance of document η
     (the logistic-normal generative concentration scale): for each doc, runs
@@ -291,7 +291,7 @@ def corpus_eta_variance_gated(
 
 def corpus_eta_variance_gated_rdd(
     doc_rdd, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, depth=2,
 ):
     """Distributed empirical per-topic variance of document η (the logistic-
     normal generative concentration scale). For each STMDocument, runs the same
@@ -400,7 +400,7 @@ def _gated_mode_theta(eta_hat: np.ndarray, allowed: np.ndarray, K: int) -> np.nd
 
 def corpus_concentration_stm(
     docs, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, n_bins=50,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, n_bins=50,
 ) -> dict:
     """Per-document topic-concentration summary (mode-based) for a gated STM.
 
@@ -450,7 +450,7 @@ def corpus_concentration_stm(
 
 def corpus_concentration_stm_rdd(
     doc_rdd, global_params, partition, *,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, reference=None, n_bins=50, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, reference=None, n_bins=50, depth=2,
 ) -> dict:
     """Distributed per-document topic-concentration summary (mode-based) for a
     gated STM. For each STMDocument, runs the same per-doc Laplace E-step as
@@ -529,7 +529,7 @@ def corpus_concentration_stm_rdd(
 def corpus_theta_gated_rdd(
     doc_rdd, global_params, partition, *,
     reference=None, scale=1.0, sample_cap=200_000, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
 ) -> np.ndarray:
     """Per-document gated MAP theta over the corpus, at the fitted Sigma, as an
     (N_sampled, K) array collected to the driver for histogramming.
@@ -684,7 +684,7 @@ def _pool_scale(n, M2, nu_sum, nu_count, *, reference):
 def corpus_eta_scale_gated(
     docs, global_params, partition, *,
     reference=None, max_iter=15, tol=0.02,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
     _return_trace=False, _return_totals=False,
 ):
     """Driver-side (in-memory) iterated pooled generative-variance scale c for
@@ -781,7 +781,7 @@ def corpus_eta_scale_gated_rdd(
     doc_rdd, global_params, partition, *,
     reference=None, max_iter=15, tol=0.02,
     sample_fraction=None, sample_seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, depth=2,
 ):
     """Distributed iterated pooled generative-variance scale c for the STM
     generative covariance Sigma_gen = c*R, with beta and R FROZEN (see
@@ -908,7 +908,7 @@ def corpus_eta_scale_gated_rdd(
 def corpus_heldout_scale_sweep_gated(
     docs, global_params, partition, *, c_grid,
     holdout_frac=0.3, reference=None, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4,
 ) -> dict:
     """Driver-side (in-memory) held-out predictive-LL sweep over the STM
     generative covariance scale c, for a GATED fit.
@@ -1012,7 +1012,7 @@ def corpus_heldout_scale_sweep_gated(
 def corpus_heldout_scale_sweep_gated_rdd(
     doc_rdd, global_params, partition, *, c_grid,
     holdout_frac=0.3, reference=None, seed=0,
-    lbfgs_max_iter=50, lbfgs_tol=1e-4, depth=2,
+    lbfgs_max_iter=500, lbfgs_tol=1e-4, depth=2,
 ) -> dict:
     """Distributed held-out predictive-LL sweep over the STM generative
     covariance scale c, for a GATED fit (see ``corpus_heldout_scale_sweep_gated``
@@ -1343,6 +1343,13 @@ def _spectral_method_converter(value):
     return value
 
 
+def _gamma_prior_converter(value):
+    value = TypeConverters.toString(value)
+    if value not in {"pooled", "ridge"}:
+        raise ValueError(f"gammaPrior must be 'pooled' or 'ridge', got {value!r}")
+    return value
+
+
 # Param defaults, shared by the Estimator, the Model and their __init__ signatures.
 # The SVI schedule defaults (learningOffset 64, learningDecay 0.7, subsamplingRate
 # 0.2, maxIter 20) are the STM fit's own, not MLlib LDA's.
@@ -1351,8 +1358,8 @@ _STM_DEFAULTS = dict(
     topicDistributionCol="topicDistribution",
     covariatesCol="covariates", covariateFormula="", maxLevels=10_000,
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
-    sigmaInit=1.0, sigmaRidge=1e-6, minPairSupport=1,
-    lbfgsMaxIter=50, lbfgsTol=1e-4,
+    sigmaRidge=1e-6, minPairSupport=1, gammaPrior="pooled",
+    lbfgsMaxIter=500, lbfgsTol=1e-4,
     referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
     spectralInit=True, spectralMethod="auto", spectralMinDocFreq=5,
@@ -1427,11 +1434,28 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     sigmaInit = Param(
         Params._dummy(), "sigmaInit",
-        "initial diagonal of the topic covariance Sigma",
+        "initial diagonal of the topic covariance Sigma. Unset = 20 under the free "
+        "covariance (R's stm starts Sigma at 20 I), 1 under the correlation-based "
+        "Sigma models (before 0.2.0 the default was 1 throughout)",
         typeConverter=TypeConverters.toFloat)
+    gammaPrior = Param(
+        Params._dummy(), "gammaPrior",
+        "the M-step for Gamma: 'pooled' (default; R's stm: per topic, a Bayesian "
+        "linear regression with a learned shared precision of the coefficients, "
+        "the first covariate column, the intercept, unpenalized) or 'ridge' "
+        "(least squares with sigmaRidge added to X'X, the method before 0.2.0)",
+        typeConverter=_gamma_prior_converter)
+    referenceTopicIndex = Param(
+        Params._dummy(), "referenceTopicIndex",
+        "the topic held at eta = 0 with referenceTopic; must be a background topic. "
+        "Unset = the last background topic (k - 1 without topicBlocks), as R's stm "
+        "pins its last topic; it was topic 0 before 0.2.0",
+        typeConverter=TypeConverters.toInt)
     sigmaRidge = Param(
         Params._dummy(), "sigmaRidge",
-        "ridge added to Sigma's diagonal in the M-step, for a well-conditioned inverse",
+        "ridge added to X'X in the least-squares regression of the documents' modes "
+        "on the covariates (Gamma) with gammaPrior='ridge'. Despite the name, it does "
+        "not touch Sigma",
         typeConverter=TypeConverters.toFloat)
     minPairSupport = Param(
         Params._dummy(), "minPairSupport",
@@ -1440,7 +1464,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toInt)
     lbfgsMaxIter = Param(
         Params._dummy(), "lbfgsMaxIter",
-        "max L-BFGS iterations of the per-document Laplace E-step (fit and transform)",
+        "max L-BFGS iterations of the per-document Laplace E-step (fit and transform); "
+        "500, R's cap (50 before 0.2.0). Rarely binding: L-BFGS-B usually stops on its "
+        "relative-reduction test first (docs/design/stm.md)",
         typeConverter=TypeConverters.toInt)
     lbfgsTol = Param(
         Params._dummy(), "lbfgsTol",
@@ -1448,7 +1474,8 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     referenceTopic = Param(
         Params._dummy(), "referenceTopic",
-        "pin topic 0's eta at 0 (removes softmax's translation degeneracy; docs/design/stm.md)",
+        "pin one topic's eta at 0 (referenceTopicIndex; removes softmax's translation "
+        "degeneracy; docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateSigmaDiagonal = Param(
         Params._dummy(), "estimateSigmaDiagonal",
@@ -1636,10 +1663,12 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         learningOffset: float = 64.0,
         learningDecay: float = 0.7,
         subsamplingRate: float = 0.2,
-        sigmaInit: float = 1.0,
+        sigmaInit: float | None = None,
         sigmaRidge: float = 1e-6,
+        gammaPrior: str = "pooled",
+        referenceTopicIndex: int | None = None,
         minPairSupport: int = 1,
-        lbfgsMaxIter: int = 50,
+        lbfgsMaxIter: int = 500,
         lbfgsTol: float = 1e-4,
         referenceTopic: bool = True,
         estimateSigmaDiagonal: bool = True,
@@ -1765,7 +1794,9 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
 
         model = OnlineSTM(
             K=int(g("k")), vocab_size=vocab_size, P=len(names),
-            sigma_init=g("sigmaInit"), sigma_ridge=g("sigmaRidge"),
+            sigma_init=self._get_or_none("sigmaInit"), sigma_ridge=g("sigmaRidge"),
+            gamma_prior=g("gammaPrior"),
+            reference_index=self._get_or_none("referenceTopicIndex"),
             min_pair_support=int(g("minPairSupport")),
             lbfgs_max_iter=g("lbfgsMaxIter"), lbfgs_tol=g("lbfgsTol"),
             random_seed=seed, topic_blocks=partition,
@@ -1893,6 +1924,9 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "spectral_method": resolved_spectral_method,
             "spectral_method_requested": requested_method,
             "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
+            "sigma_init": float(model.sigma_init),
+            "gamma_prior": model.gamma_prior,
+            "reference_index": model._reference_index(),
             "estimate_global_scale": bool(g("estimateGlobalScale")),
             "global_scale_step_cap": float(g("globalScaleStepCap")),
             "sigma_diagonal_pin": float(g("sigmaDiagonalPin")),
@@ -2072,8 +2106,17 @@ class OnlineSTMModel(_OnlineSTMParams, _ResultStagePersistence, Model):
             cov_col = g("covariatesCol")
         # The reference pin is a property of the fit: read it from the result's
         # provenance when present (a wrapped bare VIResult has Params at defaults).
-        hardening = (self._result.metadata or {}).get("stm_hardening") or {}
+        metadata = self._result.metadata or {}
+        hardening = metadata.get("stm_hardening") or {}
         reference_on = bool(hardening.get("reference_topic", g("referenceTopic")))
+        if not reference_on:
+            reference = None
+        elif "reference_index" in hardening:
+            reference = hardening["reference_index"]
+        elif "reference_index" in metadata:          # a bare VIResult (checkpoint)
+            reference = metadata["reference_index"]
+        else:                                         # a fit from before 0.2.0
+            reference = 0
 
         sc = dataset.sparkSession.sparkContext
         eb_token = ship_array(sc, expElogbeta, "stm_expElogbeta")
@@ -2083,7 +2126,7 @@ class OnlineSTMModel(_OnlineSTMParams, _ResultStagePersistence, Model):
         bcast = sc.broadcast({
             "Gamma": np.asarray(gp["Gamma"], dtype=np.float64),
             "part": part, "K": K, "spec": spec,
-            "reference": 0 if reference_on else None,
+            "reference": None if reference is None else int(reference),
             "lbfgs_max_iter": int(g("lbfgsMaxIter")), "lbfgs_tol": float(g("lbfgsTol")),
         })
 
