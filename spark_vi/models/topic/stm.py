@@ -21,7 +21,8 @@ Per-doc inference is two-step Laplace (docs/design/stm.md):
 M-step:
     β:  natural-gradient SVI on λ                          # unchanged from LDA
     Γ:  ridge regression on aggregated XᵀX, Xᵀμ; ρ-blended # stochastic-EM
-    Σ:  full (K,K) sample covariance of residuals + ν_d scatter; ρ-blended
+    Σ:  full (K,K) sample covariance of residuals + ν_d scatter (R's opt.sigma;
+        the default), or its unit-diagonal correlation; ρ-blended
 
 References:
     Roberts, Stewart, Airoldi 2016. "A Model of Text for Experimentation in the
@@ -193,13 +194,13 @@ def _stm_neg_log_joint_hessian(
     return H_data_pos - H_data_neg + H_prior
 
 
-# Condition-number cap used only when a non-PD Hessian must be repaired before
-# inversion (see _spd_inverse). Caps the inverse's largest eigenvalue at
-# 1 / (cap * lambda_max), bounding variance in flat/indefinite directions.
+# Condition-number cap used only when a non-PD Hessian must be repaired and no
+# prior precision is given (see _spd_inverse). Caps the inverse's largest
+# eigenvalue at 1 / (cap * lambda_max).
 _HESSIAN_COND_CAP = 1e-10
 
 
-def _spd_inverse(H: np.ndarray) -> np.ndarray:
+def _spd_inverse(H: np.ndarray, prior_precision: np.ndarray | None = None) -> np.ndarray:
     """Inverse of a Hessian that is *meant* to be positive-definite.
 
     The per-doc neg-log-joint is NOT globally convex — its data term is a
@@ -211,17 +212,32 @@ def _spd_inverse(H: np.ndarray) -> np.ndarray:
     KL (whose slogdet would flip sign).
 
     Fast path: if H is PD (Cholesky succeeds) return inv(H) unchanged — the
-    overwhelmingly common case, bit-for-bit identical to the prior code.
-    Repair path: floor H's eigenvalues at a small positive value (condition-
-    number cap) and rebuild the inverse, guaranteeing an SPD result with
-    bounded variance. Mirrors the Hessian "nugget" the reference stm R package
-    adds before inversion.
+    overwhelmingly common case.
+
+    Repair path: floor H's eigenvalues and rebuild the inverse. The floor is the
+    smallest eigenvalue of ``prior_precision`` (the prior's Σ⁻¹ over the same
+    coordinates) when it is given. H = (data Hessian) + Σ⁻¹, so wherever the data
+    term is locally convex H ⪰ Σ⁻¹ and ν = H⁻¹ ⪯ Σ: the data never leaves a
+    document less certain than the prior. When H is not PD the floor restores
+    that bound in the directions it repairs, so a repaired ν is at most the
+    prior's largest variance (a PD H is inverted as it is, as R does). The
+    earlier floor, λ_max(H)·1e-10, let a single document's
+    ν reach about 1e10 in such a direction; added into the Σ scatter that one
+    document set the scale of the whole M-step, and with a free Σ diagonal the
+    variance ran away (on poliblog5k, a median diagonal of 679 after the first
+    M-step and 5e8 after six; benchmarks/stm_r_comparison/results.md). R's stm
+    bounds ν the same way in spirit, by raising H's diagonal to diagonal
+    dominance (hpbcpp in STMCfuns.cpp). Without ``prior_precision`` the old
+    condition-number floor is used.
     """
     try:
         np.linalg.cholesky(H)
     except np.linalg.LinAlgError:
         w, V = np.linalg.eigh(0.5 * (H + H.T))
         floor = max(w.max() * _HESSIAN_COND_CAP, 1e-12)
+        if prior_precision is not None:
+            floor = max(floor, float(np.linalg.eigvalsh(
+                0.5 * (prior_precision + prior_precision.T)).min()))
         w = np.maximum(w, floor)
         return (V * (1.0 / w)) @ V.T
     return np.linalg.inv(H)
@@ -286,7 +302,7 @@ def _stm_doc_inference(
                           options={"maxiter": max_iter, "gtol": tol})
         sub_eta = result.x
         H = _stm_neg_log_joint_hessian(sub_eta, **common)
-        sub_nu = _spd_inverse(H)
+        sub_nu = _spd_inverse(H, Sigma_inv_allowed)
         eta_hat = np.full(K, -np.inf, dtype=np.float64)
         eta_hat[allowed] = sub_eta
         nu_d = np.zeros((K, K), dtype=np.float64)
@@ -319,7 +335,7 @@ def _stm_doc_inference(
     eta_sub = _full(result.x)
     H_full = _stm_neg_log_joint_hessian(eta_sub, **common)   # (n_sub, n_sub)
     H_free = H_full[np.ix_(free, free)]
-    sub_nu_free = _spd_inverse(H_free)
+    sub_nu_free = _spd_inverse(H_free, Sigma_inv_allowed[np.ix_(free, free)])
 
     eta_hat = np.full(K, -np.inf, dtype=np.float64)
     eta_hat[allowed] = eta_sub                  # reference -> 0, free -> nu
@@ -425,7 +441,7 @@ def _stm_doc_newton_polish(
     for _ in range(max_steps):
         g = _stm_neg_log_joint_grad(eta_sub, **common)[free]
         H_free = _stm_neg_log_joint_hessian(eta_sub, **common)[np.ix_(free, free)]
-        step = _spd_inverse(H_free) @ g                       # descent dir = -step
+        step = _spd_inverse(H_free, Sigma_inv_allowed[np.ix_(free, free)]) @ g   # descent dir = -step
         f0 = _stm_neg_log_joint(eta_sub, **common)
         t = 1.0
         accepted = False
@@ -458,6 +474,24 @@ class OnlineSTM(VIModel):
 
     random_seed controls the λ initialization. Per-doc inference is
     cold-started at η=0 deterministically regardless of seed.
+
+    spectral_scale sets the scale of the spectral initialization: the
+    variational topics start at λ_k = η + spectral_scale · β₀_k, i.e.
+    spectral_scale pseudo-counts per topic (see initialize_global). None (the
+    default) takes it from the corpus when ``data_summary`` carries
+    ``"n_tokens"`` (the corpus's total token count: n_tokens / K per topic) and
+    falls back to the legacy λ = β₀ · gamma_shape otherwise.
+
+    The Σ model is one of four (update_global; docs/design/stm.md):
+
+    - a free covariance, R's estimator (``estimate_sigma_diagonal=True``; the
+      default, which ``None`` resolves to unless one of the next two is asked for
+      or the fit is gated, ``topic_blocks``);
+    - one pooled scale c of Σ = c·R, R a unit-diagonal correlation
+      (``estimate_global_scale=True``);
+    - Σ = c·R with c given (``sigma_diagonal_pin=c``, c != 1);
+    - the unit-diagonal correlation, Σ = R (``estimate_sigma_diagonal=False``), the
+      default before 0.2.0, and still the default of a gated fit.
     """
 
     def __init__(
@@ -475,10 +509,11 @@ class OnlineSTM(VIModel):
         random_seed: int | None = None,
         topic_blocks=None,
         reference_topic: bool = True,  # default-on (validated); pass False for the legacy full-K path
-        estimate_sigma_diagonal: bool = False,
+        estimate_sigma_diagonal: bool | None = None,  # None: a free covariance unless another Σ model is asked for
         estimate_global_scale: bool = False,
         global_scale_step_cap: float = 1.2,
         sigma_diagonal_pin: float = 1.0,  # pin Sigma_ii to this constant scale c (Sigma = c*R); see below
+        spectral_scale: float | None = None,  # pseudo-counts per topic of the spectral init; see initialize_global
     ) -> None:
         if K < 1:
             raise ValueError(f"K must be >= 1, got {K}")
@@ -502,6 +537,8 @@ class OnlineSTM(VIModel):
             raise ValueError(f"lbfgs_tol must be > 0, got {lbfgs_tol}")
         if gamma_shape <= 0:
             raise ValueError(f"gamma_shape must be > 0, got {gamma_shape}")
+        if spectral_scale is not None and not spectral_scale > 0:
+            raise ValueError(f"spectral_scale must be > 0, got {spectral_scale}")
         if topic_blocks is not None and topic_blocks.K != int(K):
             raise ValueError(
                 f"topic_blocks.K ({topic_blocks.K}) != K ({K})")
@@ -519,11 +556,23 @@ class OnlineSTM(VIModel):
         self.lbfgs_max_iter = int(lbfgs_max_iter)
         self.lbfgs_tol = float(lbfgs_tol)
         self.gamma_shape = float(gamma_shape)
+        self.spectral_scale = None if spectral_scale is None else float(spectral_scale)
         self.random_seed = None if random_seed is None else int(random_seed)
         self.topic_blocks = topic_blocks
         self.reference_topic = bool(reference_topic)
-        self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         self.estimate_global_scale = bool(estimate_global_scale)
+        # The Σ model. A free covariance (estimate_sigma_diagonal) is the default, as
+        # in R's stm (opt.sigma at its default sigma.prior = 0): None resolves to it
+        # unless the caller asked for one of the correlation-based models (a pooled
+        # global scale, or a diagonal pinned at c != 1), or the fit is gated
+        # (topic_blocks), where the unit-diagonal correlation stays the default
+        # stabilizer until gated fits are re-measured with the free covariance.
+        # False is the unit-diagonal correlation (docs/design/stm.md).
+        if estimate_sigma_diagonal is None:
+            estimate_sigma_diagonal = not (
+                self.estimate_global_scale or float(sigma_diagonal_pin) != 1.0
+                or topic_blocks is not None)
+        self.estimate_sigma_diagonal = bool(estimate_sigma_diagonal)
         self.global_scale_step_cap = float(global_scale_step_cap)
         # Pin Sigma_ii to this constant generative scale c (Sigma = c*R, R the
         # block-wise correlation, docs/design/stm.md); default 1.0 = the standard
@@ -572,20 +621,46 @@ class OnlineSTM(VIModel):
     def initialize_global(self, data_summary: Any | None) -> dict[str, np.ndarray]:
         """Init λ; Γ = 0; Σ = sigma_init.
 
-        Default (data_summary is None): random-gamma λ exactly as LDA — left
-        byte-for-byte unchanged so the existing suite stays green.
+        Default (data_summary is None): random-gamma λ exactly as LDA.
 
-        Opt-in spectral init: when data_summary carries a "spectral_beta" KxV
-        topic-word matrix (from spark_vi.models.topic.spectral_init), seed
-        λ = spectral_beta * gamma_shape instead of random gamma. This makes the
-        β posterior start at a deterministic, data-driven anchor-word estimate,
-        curing the sigma_init-dependent collapse/blow-up of random init.
-        Γ and Σ are untouched (Γ = 0, Σ = sigma_init).
+        Spectral init: when data_summary carries a "spectral_beta" K×V topic-word
+        matrix (spark_vi.models.topic.spectral_init), λ starts from it instead of
+        random gamma, which cures the sigma_init-dependent collapse/blow-up of the
+        random start. Γ and Σ are untouched (Γ = 0, Σ = sigma_init).
+
+        The scale of that start matters, because the first E-step reads the topics
+        through E[log β_kw] = ψ(λ_kw) − ψ(Σ_w λ_kw), and ψ(x) ≈ −1/x for x ≪ 1: an
+        entry carrying well under one pseudo-count is read as all but impossible,
+        however much of the topic's mass such entries hold together. At the legacy
+        λ = β₀ · gamma_shape (100 pseudo-counts per topic) most of a realistic
+        topic's vocabulary sits there, so the first E-step sees a much sparser set
+        of topics than β₀, and the fit settles in a different optimum (on
+        poliblog5k: sharper topics, flatter documents, a third of the reference
+        implementation's covariate effects; spark-vi/benchmarks/stm_r_comparison).
+        The fix is the scale an E-step itself produces: after one full pass λ_k =
+        η + (expected token counts of topic k), so the start is λ_k = η + s · β₀_k
+        with s = n_tokens / K, a topic's share of the corpus. The first E-step then
+        reads β₀ nearly as it is (R's stm, which keeps β as a point estimate, reads
+        it exactly), and under minibatch SVI the start weighs like one corpus pass,
+        not like a negligible prior. Adding η keeps λ > 0 where β₀ is exactly 0
+        (the anchor recovery's NNLS zeros), as every later λ = η + counts is.
+
+        s comes from, in order: ``spectral_scale``; ``data_summary["n_tokens"] / K``;
+        else the legacy λ = β₀ · gamma_shape (no η added), kept for callers that
+        pass no corpus size.
         """
         if data_summary is not None and "spectral_beta" in data_summary:
             beta0 = np.asarray(data_summary["spectral_beta"], dtype=np.float64)
+            scale = self.spectral_scale
+            if scale is None and data_summary.get("n_tokens") is not None:
+                n_tokens = float(data_summary["n_tokens"])
+                if not n_tokens > 0:
+                    raise ValueError(f"n_tokens must be > 0, got {n_tokens}")
+                scale = n_tokens / self.K
+            lam = (beta0 * self.gamma_shape if scale is None
+                   else self.eta + beta0 * scale)
             return {
-                "lambda": beta0 * self.gamma_shape,
+                "lambda": lam,
                 "eta": np.array(self.eta),
                 "Gamma": np.zeros((self.P, self.K), dtype=np.float64),
                 "Sigma": np.eye(self.K, dtype=np.float64) * self.sigma_init,
@@ -873,7 +948,13 @@ class OnlineSTM(VIModel):
             # so its diagonal blends toward 1, harmless (it is excluded from the
             # correlation export and its η is pinned).
             cov_target = R * np.outer(std, std)               # diag = diag_var on supported
-            Sigma_target = np.where(supported, cov_target, Sigma)   # lazy-keep unsupported
+            # A topic whose supported scatter carries no variance (only possible with
+            # an empty or artificial scatter: every document adds its SPD ν_d) gives
+            # no information on its row; lazy-keep it, as an unsupported pair, so
+            # Σ cannot be driven singular.
+            has_var = diag_var > 0.0
+            supported_cov = supported & has_var[:, None] & has_var[None, :]
+            Sigma_target = np.where(supported_cov, cov_target, Sigma)   # lazy-keep unsupported
             new_Sigma = (1.0 - learning_rate) * Sigma + learning_rate * Sigma_target
         elif self.estimate_global_scale:
             # A1 — single POOLED global softmax-temperature. Σ = τ²·R_unitcorr, one

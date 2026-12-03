@@ -53,12 +53,14 @@ def test_blockwise_marginals_are_pd():
 
 @pytest.mark.slow
 def test_nongated_sigma_is_unit_diagonal_correlation():
-    """Non-gated (no groups): every pair is observed, so Sigma is the directly
+    """Non-gated (no groups), under the unit-diagonal option (a non-gated fit's
+    default is the free covariance): every pair is observed, so Sigma is the directly
     standardized full correlation matrix — unit diagonal, all |offdiag|<=1, PD."""
     from _stm_synth import synthetic_ehr_corpus
     docs, planted = synthetic_ehr_corpus(K_rare=4, V=80, D=400, doc_len=60,
                                          bg_frac=0.4, seed=0)
-    m = OnlineSTM(K=4, vocab_size=80, P=1, random_seed=42, reference_topic=True)
+    m = OnlineSTM(K=4, vocab_size=80, P=1, random_seed=42, reference_topic=True,
+                  estimate_sigma_diagonal=False)
     gp = m.initialize_global(None)
     for _ in range(30):
         gp = m.update_global(gp, m.local_update(docs, gp), learning_rate=1.0)

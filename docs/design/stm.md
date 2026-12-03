@@ -37,9 +37,18 @@ non-conjugate.
 
 The objective is not globally convex, so $H$ can be indefinite when the prior is weak
 or L-BFGS stops short. $H$ is inverted through a Cholesky attempt; if that fails, the
-symmetrized $H$ is eigendecomposed and its eigenvalues floored at
-$\max(\lambda_{\max}\cdot 10^{-10}, 10^{-12})$. The common case is unchanged, and
-$\nu_d$ is always symmetric positive definite, so the KL's log-determinant is defined.
+symmetrized $H$ is eigendecomposed and its eigenvalues floored at the smallest
+eigenvalue of the prior precision $\Sigma^{-1}$ (over the same coordinates). Where the
+data term is locally convex $H \succeq \Sigma^{-1}$, so $\nu_d \preceq \Sigma$: the
+floor restores that bound in the directions it repairs, so a repaired $\nu_d$ is never
+wider than the prior. The common case is unchanged, and $\nu_d$ is always symmetric
+positive definite, so the KL's log-determinant is defined. The floor used to be
+$\max(\lambda_{\max}\cdot 10^{-10}, 10^{-12})$, which let one document's $\nu_d$ reach
+about $10^{10}$; added to the $\Sigma$ scatter, that one document set the M-step's
+scale, and a free $\Sigma$ diagonal ran away from it (on poliblog5k: median diagonal 679
+after the first M-step, $5\times10^{8}$ after six; with the prior floor it settles at
+3.5). R's `stm` bounds $\nu_d$ the same way in spirit, by raising $H$'s diagonal to
+diagonal dominance.
 
 **M-step: natural gradient for $\beta$, stochastic EM for $\Gamma$ and $\Sigma$.**
 - $\lambda$: the LDA natural-gradient step.
@@ -54,8 +63,8 @@ variational distribution, so the blend is a stochastic approximation of the M-st
 [LDA](lda.md). Minibatch STM converges to a neighbourhood of the full-batch optimum.
 
 **Stabilizers.** Random initialization of the STM is fragile: depending on the initial
-$\Sigma$ it either collapses topics or lets $\Sigma$ grow without bound. Three
-measures address this, each necessary:
+$\Sigma$ it either collapses topics or lets $\Sigma$ grow without bound. Two
+measures address this, both necessary, and a third is available for gated fits:
 
 1. **Reference topic** (`reference_topic=True`, the default). The softmax is
    invariant to adding a constant to every $\eta_{dk}$, so the likelihood leaves the
@@ -65,11 +74,45 @@ measures address this, each necessary:
    reduced gradient and Hessian are the free-by-free sub-blocks of the full ones.
    $\Gamma$ and $\Sigma$ keep full shape; topic 0 is dropped from the prior-side
    statistics, so its $\Gamma$ column solves to 0.
-2. **Spectral initialization** of $\beta$ ([spectral init](spectral-init.md)).
-3. **A unit-diagonal correlation $\Sigma$**, below.
+2. **Spectral initialization** of $\beta$ ([spectral init](spectral-init.md)), at the
+   scale an E-step produces: $\lambda_k = \eta + (N_{\text{tokens}}/K)\,\beta_{0k}$
+   when the corpus size is known (`data_summary["n_tokens"]`, or `spectral_scale`).
+   The first E-step reads the topics through $\psi(\lambda_{kw}) - \psi(\sum_w
+   \lambda_{kw})$, and $\psi(x) \approx -1/x$ for $x \ll 1$, so at the legacy
+   $\lambda = 100\,\beta_0$ (still used when the size is not given) every entry under
+   one pseudo-count reads as impossible: the first E-step sees a far sparser set of
+   topics than $\beta_0$, and the fit settles in another optimum. On poliblog5k this
+   took the median matched-topic JSD to R's `stm` from 0.43 to 0.21 and the covariate
+   effects from a third of R's to three quarters
+   (`benchmarks/stm_r_comparison/results.md`).
+3. **A unit-diagonal correlation $\Sigma$** (`estimate_sigma_diagonal=False`), below.
+   It was the default before 0.2.0; it is now the default of gated fits only.
 
-**$\Sigma$ is a correlation matrix with unit diagonal.** $\Sigma$ is full, so the model
-carries topic correlations (Blei and Lafferty, 2007). After each M-step
+**$\Sigma$ is a free covariance by default**, as in R's `stm` (for an ungated fit;
+a gated fit defaults to the unit-diagonal correlation below). $\Sigma$ is full, so the
+model carries topic correlations (Blei and Lafferty, 2007). The M-step target is
+
+$$\hat\Sigma_{ij} = \frac{S_{ij}}{N_{ij}}, \qquad S = \sum_d \left[(\hat\eta_d - \Gamma^\top x_d)(\hat\eta_d - \Gamma^\top x_d)^\top + \nu_d\right],$$
+
+the residual scatter of the documents' modes plus their Laplace covariances, over the
+$N_{ij}$ documents where both topics are free; without gating $N_{ij} = D$ and this is
+R's `opt.sigma` at its default `sigma.prior = 0` (no shrinkage toward the diagonal).
+Under gating, the same per-pair estimate is standardized through the clipped
+correlation below and rescaled by the per-topic standard deviations, so the target is
+a valid covariance by construction; unsupported pairs, and a topic whose scatter has
+no variance, keep their current value. R's $\Sigma$ on poliblog5k is a fixed point of
+this M-step to 0.3% (`benchmarks/stm_r_comparison/results.md`).
+
+The free covariance became the default once the Hessian repair above was fixed: the
+variance runaway that had motivated the unit diagonal (below) was, at least on
+poliblog5k, a single document's repaired $\nu_d$ near $10^{10}$, not the free
+variance itself. With the repair it is stable, and it is what recovers covariate
+effects whose true scale is not 1: on a planted corpus whose true $\Sigma$ has
+diagonal 4, the unit diagonal recovers the effects at slope 0.61 against the truth,
+the free covariance at 0.97, as R does. On poliblog5k the two give nearly the same
+topics (matched JSD to R 0.185 against 0.187).
+
+**The unit-diagonal correlation (`estimate_sigma_diagonal=False`).** After each M-step
 $\Sigma_{ii} = 1$ exactly. The per-topic sample variance is used only to standardize
 the off-diagonals:
 
@@ -77,11 +120,16 @@ $$R_{ij} = \operatorname{clip}\!\left(\frac{S_{ij}/N_{ij}}{\sqrt{(S_{ii}/N_{ii})
 
 on pairs with support $N_{ij} \ge$ `min_pair_support`, where $S$ is the residual
 scatter of $\hat\eta_d - \Gamma^\top x_d$ plus the Laplace covariances; unsupported
-pairs keep their current value. A free per-topic variance let a weakly identified
-topic run away: saturation of the softmax removed the likelihood's restoring force,
+pairs keep their current value. It was introduced, and was the default until 0.2.0,
+because a free per-topic variance let a weakly identified topic run away: saturation of the softmax removed the likelihood's restoring force,
 the residual grew, the variance grew, the prior loosened, and so on. Measured on a
 clinical corpus, one topic's variance reached $2.7\times10^{5}$ by iteration 28 and
-the ELBO diverged; with the diagonal pinned the same fit converged. The clip is needed
+the ELBO diverged; with the diagonal pinned the same fit converged. That fit ran
+under the old Hessian repair and has not been re-measured with the new one, so gated
+fits keep the unit diagonal by default; on the tests' planted gated corpus with
+overlapping vocabularies it also recovers slightly more planted topics (6-7 of 8 per
+seed, against 5-6 with the free covariance). It is not R's model, and it discards
+the scale of $\eta$ (Consequences). The clip is needed
 because $S_{ij}/N_{ij}$ averages over the documents where both topics are active while
 each variance averages over its own, larger set, so the ratio can exceed 1 (measured:
 up to about 22% of observed pairs).
@@ -114,8 +162,9 @@ per-pair mean), which are correct from however few documents.
 - **Warm-starting each document from its previous solution.** Fewer inner iterations,
   but it needs per-document state that breaks the stateless E-step and minibatch
   sampling.
-- **A diagonal $\Sigma$.** Not the correlated model; the reference implementation's
-  diagonal-shrink option has nothing to act on.
+- **A diagonal $\Sigma$.** Not the correlated model.
+- **R's `sigma.prior` shrinkage toward the diagonal.** R's default is no shrinkage
+  (0), which is what the default here matches; not exposed.
 - **A full covariance with max-determinant positive-definite completion** of the
   unobserved cross-group block. Under single-group gating the completion has no
   consumer, costs a serial sweep each M-step, and leaves the variance runaway open.
@@ -130,7 +179,9 @@ per-pair mean), which are correct from however few documents.
 
 ## Consequences
 
-- **The fitted scale is not the generative scale.** The unit diagonal regularizes
+- **Under the unit diagonal, the fitted scale is not the generative scale.** (The
+  default free covariance estimates the scale; this and the next two items concern
+  the correlation-based options.) The unit diagonal regularizes
   $\beta$ but discards how far documents actually spread in $\eta$. Per-document
   $\hat\theta$ inferred under the unit prior are over-diffuse: measured on a clinical
   corpus, the median document's $\hat\theta$ on a common topic sat near $1/K$.
@@ -150,10 +201,15 @@ per-pair mean), which are correct from however few documents.
 - **What did not work for the scale.** The per-topic between-document variance of
   $\hat\eta$ under the unit prior came out about 10 times too small; a free per-topic
   diagonal at fit time (`estimate_sigma_diagonal`) let a document-scarce topic's
-  variance run away again. A pooled scalar cannot run away: one topic's noise is
+  variance run away again. (One mechanism of such runaways was the old Hessian repair above,
+  which let single documents carry variances near $10^{10}$. Since the repair floors
+  at the prior precision, `estimate_sigma_diagonal` is stable on poliblog5k and on
+  planted corpora, where it reproduces R's covariance $\Sigma$ and effects, and it is
+  the default. The gated clinical fit that motivated the unit diagonal has not been
+  re-measured.) A pooled scalar cannot run away: one topic's noise is
   averaged against all the others. `estimate_global_scale` estimates such a pooled
-  scale during the fit, with a capped step per iteration; both options are off by
-  default.
+  scale during the fit, with a capped step per iteration. Asking for it, or for a
+  `sigma_diagonal_pin` other than 1, replaces the default free covariance.
 - The per-document cost is a few times LDA's CAVI. Dirichlet-family models have no
   Hessian to repair and no translation degeneracy; none of this applies to them.
 - Covariates and the formula interface are covered in

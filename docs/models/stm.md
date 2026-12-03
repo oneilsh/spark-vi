@@ -6,11 +6,15 @@ logistic-normal prior whose mean is a regression on the document's covariates, s
 fit estimates how a covariate (a source, a date, a group) shifts what documents talk
 about, and uses that information while it finds the topics.
 
-!!! note "Being validated"
-    Compared with R's `stm` on the same corpus, the current default initialization
-    gives sharper topics and covariate effects about a third of R's size; the
-    difference traces to how the initialization is scaled, not to the inference (see
-    [comparison with R](#compared-with-rs-stm) below). A fix is being tested.
+!!! note "Compared with R's `stm`"
+    The estimator follows R's `stm` as closely as stochastic inference allows; the
+    [comparison with R](#compared-with-rs-stm) below lists where they differ. Since
+    0.2.0 the spectral initialization enters at the corpus's scale, as R uses it:
+    before, it entered as 100 pseudo-counts per topic, which gave sharper topics and
+    covariate effects about a third of R's size (#3). Also since 0.2.0, \(\Sigma\) is
+    a free covariance by default, as in R; before, it was a correlation with unit
+    diagonal, which is now `estimateSigmaDiagonal=False` and the default of gated
+    fits only (#7).
 
 - **Model:** `spark_vi.models.topic.OnlineSTM`: Laplace-approximated E-step and a
   stochastic-EM M-step for \(\Gamma\) and \(\Sigma\), with optional topic-block gating
@@ -43,9 +47,11 @@ covariates only; content covariates are not implemented). Topic 0 is a reference
 Each document's \(\eta_d\) is fitted by L-BFGS to its posterior mode and given a
 Laplace (Gaussian) approximation there; the topics are updated by a natural-gradient
 step, as in online LDA, and \(\Gamma\), \(\Sigma\) by a damped regression on the
-documents' modes. The [STM design note](../design/stm.md) has the details and the
-stabilizers that make the fit reliable (the reference topic, spectral initialization,
-and a unit-diagonal \(\Sigma\)).
+documents' modes. \(\Sigma\) is estimated as a free covariance, as R's `stm` does; a
+correlation with unit diagonal (`estimateSigmaDiagonal=False`) is the stabilizer gated
+fits use by default. The [STM design note](../design/stm.md) has the details and
+the stabilizers that make the fit reliable (the reference topic and spectral
+initialization).
 
 ## Parameters
 
@@ -61,7 +67,8 @@ and a unit-diagonal \(\Sigma\)).
 | `categoricalCols`, `maxLevels` | auto, 10,000 | formula columns treated as factors, and their level cap |
 | `spectralInit`, `spectralMethod` | on, `auto` | anchor-word initialization of the topics ([spectral init](../design/spectral-init.md)) |
 | `referenceTopic` | on | pin topic 0's \(\eta\) at 0 |
-| `sigmaDiagonalPin`, `estimateGlobalScale`, `estimateSigmaDiagonal` | 1.0, off, off | how \(\Sigma\)'s diagonal is set: pinned (default), one estimated scale, or estimated per topic |
+| `estimateSigmaDiagonal` | on (off with `topicBlocks`) | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal, the default of gated fits |
+| `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
 | `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated |
 | `lbfgsMaxIter`, `lbfgsTol` | 50, 1e-4 | the per-document optimization |
 | `topicBlocks`, `docGroupCol` | none | gated topic blocks per document group |
@@ -138,33 +145,33 @@ those it lowers most.
 [`benchmarks/stm_r_comparison/`](https://github.com/oneilsh/spark-vi/tree/main/benchmarks/stm_r_comparison)
 fits R's `stm` 1.3.10 and spark-vi to poliblog5k with the same K, the same prevalence
 design and spectral initialization, and compares them. The two implementations do not
-run the same inference (R: batch variational EM to convergence, a freely estimated
-\(\Sigma\), a pooled prior on \(\Gamma\); spark-vi: stochastic variational inference,
-stochastic EM, \(\Sigma\) with unit diagonal), and topic models have many good optima,
-so the benchmark also measures how far apart two R fits land.
+run the same inference (R: batch variational EM to convergence; spark-vi: stochastic
+variational inference for the topics and stochastic EM for \(\Gamma\) and
+\(\Sigma\)), and topic models have many good optima, so the benchmark also measures
+how far apart two R fits land.
 
-With the example's settings, the result is mixed:
+With the example's settings and the stage's defaults, spark-vi lands closer to R than
+R's two initializations land to each other:
 
-| | spark-vi vs R | R (spectral init) vs R (LDA init) |
-|---|---|---|
-| matched topics, median Jensen-Shannon divergence | 0.45 | 0.31 |
-| matched pairs with divergence below 0.2 | 1 of 20 | 7 of 20 |
-| rating effect on matched topics: correlation, slope | 0.63, 0.30 | 0.76, 0.53 |
-| sign of the rating effect agrees, where R's is at least 0.01 | 9 of 11 | 9 of 11 |
-| wall time on 4 cores | 105-140 s vs R's 65 s | |
+| | spark-vi (defaults) | spark-vi, unit-diagonal \(\Sigma\) | spark-vi before 0.2.0 | R (spectral init) vs R (LDA init) |
+|---|---|---|---|---|
+| matched topics, median Jensen-Shannon divergence | 0.185 | 0.187 | 0.45 | 0.31 |
+| matched pairs with divergence below 0.2 | 11 of 20 | 11 of 20 | 1 of 20 | 7 of 20 |
+| rating effect on matched topics: correlation, slope | 0.76, 0.70 | 0.76, 0.72 | 0.63, 0.30 | 0.76, 0.53 |
+| sign of the rating effect agrees, where R's is at least 0.01 | 11 of 11 | 11 of 11 | 9 of 11 | 9 of 11 |
+| wall time on 4 cores | 100-130 s vs R's 54 s | 96 s | 105-140 s | |
 
-The sharpest topics (the Iraq war, the primaries, the polls, the Bush administration)
-match, and both fits find the Bush administration topic to be the one the Liberal
-rating raises most. But spark-vi's topics are sharper than R's, its documents' topic
-proportions flatter, and its rating effects about a third the size of R's. The
-benchmark traces this to how the spectral initialization enters the fit, not to the
-inference: `OnlineSTM` starts its variational topics at 100 pseudo-counts per topic,
-which the first E-step reads as much sparser topics than the initialization holds.
-Started from R's final topics at a corpus-sized scale, spark-vi stays at R's solution
-(divergence 0.008, effect slope 0.97); started from its own spectral initialization at
-that scale, it lands closer to R (0.21) than R's two fits are to each other, with
-effect slope 0.72. A minibatch, a different seed, or a different scale of \(\Sigma\)
-changes none of this. The full numbers are in the benchmark's
+The change before 0.2.0 that mattered most is the scale of the spectral start (#3):
+at 100 pseudo-counts per topic the first E-step read much sparser topics than the
+initialization holds, and the fit settled where topics are sharper than R's,
+documents flatter, and rating effects a third of R's. The model of \(\Sigma\)
+changes little on poliblog5k but matters where the documents' spread in \(\eta\) is
+far from unit scale: on a planted corpus whose true \(\Sigma\) has diagonal 4, the
+unit diagonal recovers the covariate effects at slope 0.61, the free covariance (now
+the default) at 0.97, as R does. The benchmark lists every difference between the two
+implementations and measures them one at a time; the largest remaining one is the
+spectral initialization's anchor candidates (with R's anchors, spark-vi's full-batch
+fit lands within divergence 0.027 of R's). The full numbers are in the benchmark's
 [`results.md`](https://github.com/oneilsh/spark-vi/blob/main/benchmarks/stm_r_comparison/results.md).
 
 Design: the [STM](../design/stm.md) and [STM covariates](../design/stm-covariates.md)

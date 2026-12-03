@@ -1353,7 +1353,7 @@ _STM_DEFAULTS = dict(
     learningOffset=64.0, learningDecay=0.7, subsamplingRate=0.2,
     sigmaInit=1.0, sigmaRidge=1e-6, minPairSupport=1,
     lbfgsMaxIter=50, lbfgsTol=1e-4,
-    referenceTopic=True, estimateSigmaDiagonal=False, estimateGlobalScale=False,
+    referenceTopic=True, estimateSigmaDiagonal=True, estimateGlobalScale=False,
     globalScaleStepCap=1.2, sigmaDiagonalPin=1.0,
     spectralInit=True, spectralMethod="auto", spectralMinDocFreq=5,
     docGroupCol="",
@@ -1452,7 +1452,10 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toBoolean)
     estimateSigmaDiagonal = Param(
         Params._dummy(), "estimateSigmaDiagonal",
-        "estimate Sigma's diagonal instead of pinning it (docs/design/stm.md)",
+        "estimate Sigma as a free covariance, as R's stm does (default); False = a "
+        "unit-diagonal correlation. Left unset, it gives way to estimateGlobalScale "
+        "or a sigmaDiagonalPin other than 1, and a gated fit (topicBlocks) uses "
+        "the unit-diagonal correlation (docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateGlobalScale = Param(
         Params._dummy(), "estimateGlobalScale",
@@ -1464,8 +1467,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         typeConverter=TypeConverters.toFloat)
     sigmaDiagonalPin = Param(
         Params._dummy(), "sigmaDiagonalPin",
-        "constant generative scale c the diagonal is pinned to (Sigma = c * R); 1.0 = "
-        "the unit-diagonal pin. Exclusive with the two estimate* Params",
+        "constant generative scale c the diagonal is pinned to (Sigma = c * R), with "
+        "estimateSigmaDiagonal off; 1.0 with it off is the unit-diagonal correlation. "
+        "Exclusive with the two estimate* Params",
         typeConverter=TypeConverters.toFloat)
     spectralInit = Param(
         Params._dummy(), "spectralInit",
@@ -1481,6 +1485,14 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         Params._dummy(), "spectralD",
         "projection dimension of the scalable spectral init; unset = about 1,000",
         typeConverter=TypeConverters.toInt)
+    spectralScale = Param(
+        Params._dummy(), "spectralScale",
+        "pseudo-counts per topic of the spectral initialization (lambda = eta + "
+        "spectralScale * beta0). Unset = the corpus's token count / k, which the "
+        "first E-step reads as beta0 itself, as R's stm uses its spectral start. "
+        "100 approximates the scale used before 0.2.0. See "
+        "OnlineSTM.initialize_global",
+        typeConverter=TypeConverters.toFloat)
     spectralMinDocFreq = Param(
         Params._dummy(), "spectralMinDocFreq",
         "document-frequency floor for anchor-word candidates (scalable init)",
@@ -1630,7 +1642,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         lbfgsMaxIter: int = 50,
         lbfgsTol: float = 1e-4,
         referenceTopic: bool = True,
-        estimateSigmaDiagonal: bool = False,
+        estimateSigmaDiagonal: bool = True,
         estimateGlobalScale: bool = False,
         globalScaleStepCap: float = 1.2,
         sigmaDiagonalPin: float = 1.0,
@@ -1638,6 +1650,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         spectralMethod: str = "auto",
         spectralD: int | None = None,
         spectralMinDocFreq: int = 5,
+        spectralScale: float | None = None,
         topicBlocks=None,
         docGroupCol: str = "",
         # _PersistenceParams kwargs: they MUST appear here for kwarg construction
@@ -1702,6 +1715,20 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         state = covariate_spec_state(formula, schema_pdf, names, categorical)
         return spec, list(names), variables, state
 
+    def _estimate_sigma_diagonal(self) -> bool:
+        """The Σ model's switch as the fit uses it. A free covariance is the default
+        (estimateSigmaDiagonal=True, as R's stm); left unset, it gives way to the
+        correlation-based models a user asks for (estimateGlobalScale, or a
+        sigmaDiagonalPin other than 1), and a gated fit (topicBlocks) keeps the
+        unit-diagonal correlation (OnlineSTM's rule). Set explicitly, it is used as
+        it is, and OnlineSTM rejects a conflicting combination."""
+        g = self.getOrDefault
+        if self.isSet("estimateSigmaDiagonal"):
+            return bool(g("estimateSigmaDiagonal"))
+        return not (bool(g("estimateGlobalScale"))
+                    or float(g("sigmaDiagonalPin")) != 1.0
+                    or self._topic_block_partition() is not None)
+
     def _fit(self, dataset) -> "OnlineSTMModel":
         from pyspark import StorageLevel
 
@@ -1743,10 +1770,11 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             lbfgs_max_iter=g("lbfgsMaxIter"), lbfgs_tol=g("lbfgsTol"),
             random_seed=seed, topic_blocks=partition,
             reference_topic=bool(g("referenceTopic")),
-            estimate_sigma_diagonal=bool(g("estimateSigmaDiagonal")),
+            estimate_sigma_diagonal=self._estimate_sigma_diagonal(),
             estimate_global_scale=bool(g("estimateGlobalScale")),
             global_scale_step_cap=float(g("globalScaleStepCap")),
             sigma_diagonal_pin=float(g("sigmaDiagonalPin")),
+            spectral_scale=self._get_or_none("spectralScale"),
         )
         rate = float(g("subsamplingRate"))
         config = VIConfig(
@@ -1832,7 +1860,11 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             else:
                 from spark_vi.models.topic.spectral_init import spectral_init_beta
                 beta0 = spectral_init_beta(rdd.collect(), eff_partition, vocab_size)
-            data_summary = {"spectral_beta": beta0}
+            # The corpus's token count sets the initialization's scale (n_tokens / K
+            # pseudo-counts per topic), so the first E-step reads beta0 as it is,
+            # as R's stm uses its spectral start. spectralScale overrides it.
+            n_tokens = float(rdd.map(lambda d: float(np.sum(d.counts))).sum())
+            data_summary = {"spectral_beta": beta0, "n_tokens": n_tokens}
 
         runner = VIRunner(model, config=config)
         try:
@@ -1860,7 +1892,7 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
             "spectral_init": bool(g("spectralInit")),
             "spectral_method": resolved_spectral_method,
             "spectral_method_requested": requested_method,
-            "estimate_sigma_diagonal": bool(g("estimateSigmaDiagonal")),
+            "estimate_sigma_diagonal": bool(model.estimate_sigma_diagonal),
             "estimate_global_scale": bool(g("estimateGlobalScale")),
             "global_scale_step_cap": float(g("globalScaleStepCap")),
             "sigma_diagonal_pin": float(g("sigmaDiagonalPin")),
