@@ -48,9 +48,9 @@ to it. (Before 0.2.0 the reference was topic 0; a model saved then keeps it.)
 Each document's \(\eta_d\) is fitted by L-BFGS to its posterior mode and given a
 Laplace (Gaussian) approximation there; the topics are updated by a natural-gradient
 step, as in online LDA, and \(\Gamma\), \(\Sigma\) by a damped regression on the
-documents' modes. \(\Sigma\) is estimated as a free covariance, as R's `stm` does; a
-correlation with unit diagonal (`estimateSigmaDiagonal=False`) is the stabilizer gated
-fits use by default. The [STM design note](../design/stm.md) has the details and
+documents' modes. \(\Sigma\) is estimated as a free covariance, as R's `stm` does,
+gated fits included; a correlation with unit diagonal (`estimateSigmaDiagonal=False`)
+is available as a stabilizer. The [STM design note](../design/stm.md) has the details and
 the stabilizers that make the fit reliable (the reference topic and spectral
 initialization).
 
@@ -69,11 +69,11 @@ initialization).
 | `spectralInit`, `spectralMethod` | on, `auto` | anchor-word initialization of the topics ([spectral init](../design/spectral-init.md)) |
 | `spectralAnchorFloor`, `spectralMinDocFreq` | `auto`, 5 | which terms may be anchors: as frequent as the average term (`marginal`, the dense default) or in at least `spectralMinDocFreq` documents (`docFreq`; at 1, R's rule) |
 | `referenceTopic`, `referenceTopicIndex` | on, the last topic | pin one topic's \(\eta\) at 0: the last (background) topic, as R's `stm` |
-| `estimateSigmaDiagonal` | on (off with `topicBlocks`) | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal, the default of gated fits |
+| `estimateSigmaDiagonal` | on | \(\Sigma\) a free covariance, as R's `stm`; off: a correlation with unit diagonal |
 | `estimateGlobalScale`, `sigmaDiagonalPin` | off, 1.0 | instead, \(\Sigma = c R\) with \(R\) a unit-diagonal correlation and \(c\) one estimated scale, or \(c\) given; either replaces the default free covariance |
 | `minPairSupport` | 1 | documents a topic pair needs before its correlation is estimated |
 | `lbfgsMaxIter`, `lbfgsTol` | 500, 1e-4 | the per-document optimization (500 is R's cap) |
-| `sigmaInit` | 20 (free covariance), else 1 | \(\Sigma\)'s start, \(\sigma I\); R starts at \(20 I\) |
+| `sigmaInit` | 20 (free covariance, ungated), else 1 | \(\Sigma\)'s start, \(\sigma I\); R starts at \(20 I\) |
 | `gammaPrior`, `sigmaRidge` | `pooled`, 1e-6 | \(\Gamma\)'s update: R's Bayesian regression with a learned shrinkage of the coefficients (`pooled`), or least squares with a ridge (`ridge`) |
 | `topicBlocks`, `docGroupCol` | none | gated topic blocks per document group |
 | `seed` | none | minibatch sampling and initialization |

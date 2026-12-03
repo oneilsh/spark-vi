@@ -1444,8 +1444,9 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
     sigmaInit = Param(
         Params._dummy(), "sigmaInit",
         "initial diagonal of the topic covariance Sigma. Unset = 20 under the free "
-        "covariance (R's stm starts Sigma at 20 I), 1 under the correlation-based "
-        "Sigma models (before 0.2.0 the default was 1 throughout)",
+        "covariance of an ungated fit (R's stm starts Sigma at 20 I), 1 for a gated "
+        "fit and under the correlation-based Sigma models (before 0.2.0 the default "
+        "was 1 throughout)",
         typeConverter=TypeConverters.toFloat)
     gammaPrior = Param(
         Params._dummy(), "gammaPrior",
@@ -1490,8 +1491,7 @@ class _OnlineSTMParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams):
         Params._dummy(), "estimateSigmaDiagonal",
         "estimate Sigma as a free covariance, as R's stm does (default); False = a "
         "unit-diagonal correlation. Left unset, it gives way to estimateGlobalScale "
-        "or a sigmaDiagonalPin other than 1, and a gated fit (topicBlocks) uses "
-        "the unit-diagonal correlation (docs/design/stm.md)",
+        "or a sigmaDiagonalPin other than 1 (docs/design/stm.md)",
         typeConverter=TypeConverters.toBoolean)
     estimateGlobalScale = Param(
         Params._dummy(), "estimateGlobalScale",
@@ -1768,15 +1768,14 @@ class OnlineSTMEstimator(_OnlineSTMParams, Estimator):
         """The Σ model's switch as the fit uses it. A free covariance is the default
         (estimateSigmaDiagonal=True, as R's stm); left unset, it gives way to the
         correlation-based models a user asks for (estimateGlobalScale, or a
-        sigmaDiagonalPin other than 1), and a gated fit (topicBlocks) keeps the
-        unit-diagonal correlation (OnlineSTM's rule). Set explicitly, it is used as
-        it is, and OnlineSTM rejects a conflicting combination."""
+        sigmaDiagonalPin other than 1), as in OnlineSTM, gated fits included. Set
+        explicitly, it is used as it is, and OnlineSTM rejects a conflicting
+        combination."""
         g = self.getOrDefault
         if self.isSet("estimateSigmaDiagonal"):
             return bool(g("estimateSigmaDiagonal"))
         return not (bool(g("estimateGlobalScale"))
-                    or float(g("sigmaDiagonalPin")) != 1.0
-                    or self._topic_block_partition() is not None)
+                    or float(g("sigmaDiagonalPin")) != 1.0)
 
     def _fit(self, dataset) -> "OnlineSTMModel":
         from pyspark import StorageLevel
