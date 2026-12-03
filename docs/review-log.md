@@ -6,15 +6,17 @@ are fixed as part of the review. Entries are dated, newest first, and list what 
 reviewed, what shipped, which existing bugs were caught, and what was parked.
 
 An entry is a human sign-off. Builds, tests and automated reviews are recorded in
-commits and pull requests, not here. Entries marked *agent-recorded* are build notes
-kept for the record; they are not sign-offs.
+commits and pull requests, not here.
 
 Entries up to 2026-12-01 come from the research repository where spark-vi was
 developed before moving here. They were ported on 2026-12-01 and keep only their
 spark-vi content. The ported entries omit references to that repository's records
 (commit hashes, numbered design records, experiments); design records that were
-ported appear as the [design notes](design/README.md). Their wording is otherwise the
-original's.
+ported appear as the [design notes](design/README.md). spark-vi was developed for a
+clinical topic-modeling application; walkthrough content about the application itself
+(its code, data and results) is omitted, and each such entry says so. Where spark-vi's
+behavior was observed on the application's fits, that observation is kept, as aggregate
+model figures only. Their wording is otherwise the original's.
 
 ---
 
@@ -58,8 +60,8 @@ labels (documents became background); `learn_node_set` recorded a missing `n_doc
 `supportFraction` judged a topic on its dominant domain only (one domain decided, and
 the choice flipped between domains of similar mass); η = 1/K couples the word prior to
 the kept node set (its provenance: Hoffman et al. 2010 fixed η = 0.01 at K = 100; the
-1/K form is their demo script's). η = 1/V_m per domain was adopted for the
-application's model of record on principle although it starved ~10% more blocks.
+1/K form is their demo script's). η = 1/V_m per domain was adopted on principle,
+although on the application's fit it left about 10% more blocks without enough data.
 
 **Design records changed:** node ids and term ids are strings (see the
 [DAG-gated LDA design note](design/dag-gated.md)).
@@ -70,24 +72,11 @@ MLlib metadata API, a pyspark lower bound with CI on two versions; `transform`
 broadcasts a dense K x V E[log β] (~400 MB at K ≈ 3,250) and `closure_matrix` is dense;
 the local checkpoint's rename window and a torn HDFS manifest; BLAS threads in forked
 workers; a Spark-free open-time seed pass; whether a nearly empty sharp row should be
-barred from rescuing a block (read `dataMassByDomain` on the next model of record
+barred from rescuing a block (read `dataMassByDomain` on the application's next fit
 first); a sweep over c in η_m = c / V_m or empirical-Bayes η; the non-blocking cleanups
 listed in the code review's report.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
-
----
-
-## 2026-08-22 — Hardening arc: what the first K≈3,827 runs taught the engine
-
-*Agent-recorded build note, not a maintainer walkthrough: the code it describes has
-not been signed off. Last walkthrough: 2026-08-12.*
-
-Smoke runs at 8.6× the previous scale stress-tested the engine; each failure produced a
-measured fix. Shipped: payload-sized `treeReduce` depth (`spark_vi.core.runner._agg_depth`
-— the 355 MB λ-partials OOM'd the driver JVM at depth 2).
-
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -171,7 +160,7 @@ warm-start — all green post-rename.
 - **The head-convergence ceiling** (head plateaus below the batch-LR ceiling when
   topics don't converge in-budget; Polyak-average/more-iters refinement).
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -236,7 +225,7 @@ review covers only the ontology/placement production path.
   `rel_diff<0.05` check and tests a different property — left in place; revisit if it
   ever flakes.)
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -265,7 +254,7 @@ scale. A few cleanups shipped as in-line detours.
 - **Nested/hierarchical backgrounds; background-anchors-on-background-docs;
   foreground-subtype anchor avoidance** — spectral/gating research directions.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -343,7 +332,7 @@ not a bug.
 - **Gated LDA (PLDA) build** — the next major arc after merge; the lazy-block-update
   gate ports to its λ M-step.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -362,7 +351,7 @@ touched. One parked thread concerns spark-vi.
   Robbins-Monro counter is preserved across the boundary so step sizes are correct
   regardless — only the *count semantics* differ from intuition.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -378,7 +367,7 @@ touched the LDA shim.
   training. Aggregates the application needs are computed via `model.transform` and
   written to `result.metadata` instead.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -418,7 +407,7 @@ architecture.
   target" but the runner has always treated `cfg.max_iterations` as additional iters
   per fit invocation. Updated the VIConfig docstring to match actual behavior.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -637,7 +626,7 @@ A 25-iter cloud fit on the application's data at T=100, K=20, subsamplingRate=0.
   evidence we need separate damping). Revisit if γ optimization shows oscillation on
   production runs.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -848,7 +837,7 @@ accessor is the right level of abstraction for that caller.
   iter-to-iter) was expected from 10% subsamplingRate; the smoothed corpus-scale trend
   should be readable through it but the unsmoothed log isn't.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -996,7 +985,7 @@ introduced as the cheap "this corpus topic carries half-uniform mass" proxy reus
   perplexity negatively correlates with human-judged coherence, so coherence +
   diversity are the more useful evaluation signal beyond ELBO.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1239,7 +1228,7 @@ until the empirical probe forced the issue.
   (per-doc stat, structured-Hessian Newton, lives in `local_update` + rescale). Building
   both flavors here was the de-risking step.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1323,7 +1312,7 @@ probe.
 - Touching `VanillaLDAEstimator`'s instance-attr `_on_iteration` design — it's still
   outside the Param surface for the same reason as in the LDA shim design.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1440,7 +1429,7 @@ this session.
   reinforced.
 - `mllib/lda.py`: `setOnIteration` typed; mutation rule noted in docstring.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1567,7 +1556,7 @@ the schedule per workload.
   Gamma-hyperprior + non-conjugate natural-gradient steps (Wang, Paisley & Blei 2011).
   The framework extension for non-conjugate updates flagged above is a prerequisite.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1627,7 +1616,7 @@ Recorded in the [LDA design note](design/lda.md).
   the implementation plan; non-blocking.
 - The real `OnlineHDP` (this was the warm-up).
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
 
 ---
 
@@ -1756,4 +1745,4 @@ review:
   individually with passing tests; the cross-feature interaction has not been
   explicitly tested. Probably correct but worth pinning down.
 
-*Excerpt: the parts of this walkthrough about the clinical application are omitted.*
+*Excerpt: the parts of this walkthrough about the application itself are omitted.*
