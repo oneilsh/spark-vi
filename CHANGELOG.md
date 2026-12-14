@@ -6,6 +6,10 @@ change is listed here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+The first release from this repository (github.com/oneilsh/spark-vi).
+
 ### Breaking
 - No backward compatibility for saved models. `OnlineLDAModel.load` /
   `OnlineHDPModel.load` read only the new layout (`metadata/` + `result/`); a model
