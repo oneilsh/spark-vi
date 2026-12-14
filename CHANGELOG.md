@@ -195,6 +195,10 @@ change is listed here.
   (`nodeStatistics` reports `supportFractionByDomain` and `dataMassByDomain`).
 
 ### Fixed
+- STM: Σ was symmetric only to rounding. The per-document Laplace covariance came from
+  `np.linalg.inv` of the Hessian, whose result is not exactly symmetric, and it enters
+  the Σ scatter; with a near-singular fitted correlation that alone could give Σ a
+  smallest eigenvalue of about -5e-9. The inverse is now symmetrized.
 - STM: a gated fit could stop with `LinAlgError: Singular matrix` when a topic pair's
   clipped correlation reached exactly ±1, making the prior over a document's allowed
   topics singular while still passing Cholesky on rounding. The prior inverse now
