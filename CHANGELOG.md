@@ -6,6 +6,14 @@ change is listed here.
 
 ## [Unreleased]
 
+### Added
+- `DagGatedLDAModel.nodeStatistics` and `dropUnsupportedNodes` take
+  `supportDomains` (domain indices, default None = all): the domains whose
+  support fraction decides whether a node's block is flat. A domain that only
+  attaches to nodes can let one memorized token read as sharp; leaving it out stops
+  it keeping a block the other domains show flat. The per-domain columns still
+  report every domain.
+
 ## [0.2.0] - 2026-12-14
 
 The first release from this repository (github.com/oneilsh/spark-vi).
