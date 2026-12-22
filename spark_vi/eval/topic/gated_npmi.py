@@ -62,10 +62,13 @@ def own_code_exclusions(lay, own_idx):
 
 
 def build_index(tops, topics):
-    """{word: [(topic, position), ...]} over the scored topics' top words."""
+    """{word: [(topic, position), ...]} over the scored topics' top words. A negative
+    word id is padding (a row with fewer than N words to show) and is never indexed."""
     idx = {}
     for k in topics:
         for pos, w in enumerate(tops[k]):
+            if int(w) < 0:
+                continue
             idx.setdefault(int(w), []).append((int(k), pos))
     return idx
 

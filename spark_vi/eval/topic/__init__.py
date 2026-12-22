@@ -5,7 +5,8 @@ topic sharpness as the fraction of a topic's mass above its prior
 (`support_fraction`, per vocabulary domain for multi-domain models), which words of a topic row the data backs (`credible_words`), per-document
 concentration of the topic proportions, the held-out split STM's predictive scoring
 uses, and the HDP's used-topic selection. The DAG-gated model's gated NPMI is in
-`spark_vi.eval.topic.gated_npmi`.
+`spark_vi.eval.topic.gated_npmi`, and the cross-vocabulary-domain NPMI of a
+multi-domain model's topics beside it in `spark_vi.eval.topic.cross_npmi`.
 """
 from spark_vi.eval.topic.coherence import compute_npmi_coherence
 from spark_vi.eval.topic.credible import credible_words
