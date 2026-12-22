@@ -81,8 +81,8 @@ def _planted(sizes=(5, 3, 4)):
         ms = []
         if i < 80:
             ms += [(0, 0), (1, 0)]          # A, B coupled (p = .4 each)
-        if 48 <= i < 128:
-            ms += [(2, 0)]                  # C: 80 docs, overlap with A = 32 = 200*.4*.4
+        if 56 <= i < 136:
+            ms += [(2, 0)]                  # C: 80 docs, overlap with A = 24 < 32 expected
         mem.append(ms)
     return list(sizes), tbd, mem
 
@@ -114,8 +114,8 @@ def test_pair_under_floor_reads_cant_tell():
 def test_two_scorable_domains_flags_topic_not_row():
     sizes = [5, 3, 4]
     tbd = _tops([0], [0], [PAD], sizes=sizes)
-    # A and B independent: A in 80, B in 80, overlap 32
-    mem = [[(0, 0)] * (i < 80) + [(1, 0)] * (48 <= i < 128) for i in range(200)]
+    # A and B independent: A in 80, B in 80, overlap 24 (below the 32 expected)
+    mem = [[(0, 0)] * (i < 80) + [(1, 0)] * (56 <= i < 136) for i in range(200)]
     mem = [[x for x in m] for m in mem]
     g, e = _counts(sizes, tbd, mem)
     _, pos_domain = cx.concat_tops(tbd, sizes)
@@ -150,11 +150,27 @@ def test_all_rows_thin_topic_scores_nan():
     assert s["topic_uncoupled"] is False and np.isnan(s["whole_all"])
 
 
+def test_floor_is_per_reference():
+    sizes = [5, 3]
+    tbd = _tops([0], [0], sizes=sizes)
+    docs = _docs(sizes, [[(0, 0), (1, 0)]] * 60 + [[]] * 60)
+    fr = [[1]] * 15 + [[]] * 105          # node-1 block admits 15 docs; bg admits all
+    g, e = cx.cross_domain_npmi_local(docs, fr, LAY, tbd, sizes=sizes, n_bg=1)
+    _, pos_domain = cx.concat_tops(tbd, sizes)
+    # topic 1 (node block) has n_gated 15 < floor and padded tops; use topic 0's counts
+    # with a gated n forced under the floor
+    g = {0: (15,) + g[0][1:], 1: g[1]}
+    s = cx.score_cross(g, e, pos_domain)[0]
+    assert np.isnan(s["pairs"][(0, 1)]["gated"])
+    assert abs(s["pairs"][(0, 1)]["all"] - 1.0) < 1e-9
+
+
 @pytest.mark.slow
 def test_spark_matches_local(spark):
     from pyspark.ml.linalg import Vectors
     sizes, tbd, mem = _planted()
-    gl, el = _counts(sizes, tbd, mem)
+    frs = [[1] if i % 3 == 0 else [] for i in range(len(mem))]
+    gl, el = cx.cross_domain_npmi_local(_docs(sizes, mem), frs, LAY, tbd, sizes=sizes, n_bg=1)
     rows = []
     for ms in mem:
         vs = []
@@ -162,7 +178,7 @@ def test_spark_matches_local(spark):
             idx = sorted(w for d, w in ms if d == m)
             vs.append(Vectors.sparse(s, idx, [1.0] * len(idx)) if m % 2 == 0
                       else Vectors.dense([1.0 if w in idx else 0.0 for w in range(s)]))
-        rows.append(tuple(vs) + ([],))
+        rows.append(tuple(vs) + (frs[len(rows)],))
     from pyspark.ml.linalg import VectorUDT
     from pyspark.sql.types import ArrayType, IntegerType, StructField, StructType
     schema = StructType([StructField(c, VectorUDT()) for c in ("f0", "f1", "f2")]

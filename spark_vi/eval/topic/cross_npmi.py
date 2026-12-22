@@ -2,7 +2,7 @@
 same documents beyond chance?
 
 Why. A multi-domain topic model gives each topic one topic-word row per vocabulary
-domain (say, a row over diagnoses and a row over lab tests). If the topic describes
+domain (a row over one vocabulary and a row over another). If the topic describes
 one pattern, the words its rows put on top should turn up together in the same
 documents more often than their base rates predict, even though they come from
 different vocabularies. Within-domain coherence cannot see this: a row can be
@@ -17,9 +17,11 @@ document and pair frequencies for every position at once. Positions i and j are 
 cross-domain cell when they lie in different domains; only those cells are scored,
 split by domain pair. NPMI is Bouma (2009) as `coherence._npmi_pair` defines it, on
 binary document co-occurrence, the document-co-occurrence coherence of Mimno et al.
-(2011) and Lau et al. (2014). The per-reference floor works as in `gated_npmi.score`:
-a reference with fewer than `floor` documents is not scored, and a cell needs a joint
-document count >= `min_pair_count`.
+(2011) and Lau et al. (2014). Each reference is floored on its own counts: a reference
+with fewer than `floor` documents is not scored, and a cell needs a joint document
+count >= `min_pair_count`. This differs from `gated_npmi.score` on purpose, which
+blanks both references when the gated one is under the floor: here the all-documents
+reference does not describe the gated population, so a thin gate does not stop it.
 
 Which reference decides "uncoupled". Both references are counted, but the verdicts
 (`uncoupled_rows`, `topic_uncoupled`) use the ALL-documents reference. Inside the
@@ -107,6 +109,8 @@ def cross_domain_npmi_counts(df, lay, tops_by_domain, *, feat_cols, sizes, n_bg,
     {topic: (n, df counts (P,), pair counts (P, P))} (gated, all-docs) over the P
     concatenated top-word positions. `feat_cols` holds one ML vector column per
     domain, in the order of `tops_by_domain` and `sizes`."""
+    if len(feat_cols) != len(sizes) or len(tops_by_domain) != len(sizes):
+        raise ValueError("feat_cols, tops_by_domain and sizes must have one entry per domain")
     tops, _ = concat_tops(tops_by_domain, sizes)
     K, P = tops.shape
     offs = _offsets(sizes)
@@ -124,26 +128,9 @@ def cross_domain_npmi_counts(df, lay, tops_by_domain, *, feat_cols, sizes, n_bg,
             gn.accumulate(acc, doc_words(list(r[:_M]), _offs), r[_M], I, L, _nbg, _P)
         yield acc
 
-    def _comb(a, b):
-        if a is None:
-            return b
-        if b is None:
-            return a
-        a["n_all"] += b["n_all"]
-        for k, n in b["n_gated"].items():
-            a["n_gated"][k] = a["n_gated"].get(k, 0) + n
-        for key in ("g", "a"):
-            for k, (d, p) in b[key].items():
-                if k in a[key]:
-                    a[key][k][0][:] += d
-                    a[key][k][1][:] += p
-                else:
-                    a[key][k] = (d, p)
-        return a
-
     try:
         tot = (df.select(*feat_cols, frontier_col).rdd
-               .mapPartitions(_part).treeReduce(_comb, depth=2))
+               .mapPartitions(_part).treeReduce(gn._combine, depth=2))
     finally:
         for b in (lay_b, idx_b):
             try:
@@ -187,6 +174,8 @@ def score_cross(gated, every, pos_domain, *, min_pair_count=20, floor=20):
     score is <= UNCOUPLED_NPMI). Only cells whose positions lie in different domains
     enter; the verdicts use the all-docs reference (module docstring)."""
     pos_domain = np.asarray(pos_domain)
+    if next(iter(gated.values()))[1].shape[0] != len(pos_domain):
+        raise ValueError("pos_domain must have one entry per counted position")
     M = int(pos_domain.max()) + 1 if len(pos_domain) else 0
     out = {}
     for k in gated:
