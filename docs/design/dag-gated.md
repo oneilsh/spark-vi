@@ -65,7 +65,9 @@ seeds are driver-only. Two experimental options (a simulator comparison is pendi
 change the schedule: `gateClock="block"` runs each block's step size on its own clock,
 started when it opens, and `gateBackgroundOpen` delays the background block (seeded
 from all documents' counts when it opens) so the node blocks claim their words before
-the shared sink exists.
+the shared sink exists. A third, `gateBackgroundInit="corpus"`, starts an iteration-0
+background at the corpus average (at the seeded leaves' mass), completing the rule
+that every block starts at the mean of the documents it serves.
 
 **$\alpha$ held fixed by default.** A learned $\alpha$ collapses toward $1/K$, where a
 document's words go to its ancestors' and the background's blocks and deep blocks stay

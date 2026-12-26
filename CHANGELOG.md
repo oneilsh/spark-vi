@@ -26,7 +26,7 @@ change is listed here.
   attaches to nodes can let one memorized token read as sharp; leaving it out stops
   it keeping a block the other domains show flat. The per-domain columns still
   report every domain.
-- Gate-schedule options for `DagGatedOnlineLDA.set_gate_schedule` (#29), both opt-in:
+- Gate-schedule options for `DagGatedOnlineLDA.set_gate_schedule` (#29), all opt-in:
   `clock="block"` (with `tau0`, `kappa`) runs each block's step on its own clock,
   started when the block opens, rho = (tau0 + (gate_iter - open_at) + 1)^-kappa, so a
   late opener does not start on an already-decayed step (full batch, rho = 1, is
@@ -35,6 +35,11 @@ change is listed here.
   level, seeded from all documents' counts
   (`gate_open_seed_counts(..., background=True)`, `leaves_first_seeds(...,
   background=True)`) at the open node rows' mean mass.
+  `background_init="corpus"` (experimental; with `background_open="start"` and an
+  `init_seed` from `leaves_first_seeds(..., background_init=True)`) starts the
+  background rows at all documents' counts, at the seeded leaf rows' mean mass with
+  the usual per-entry jitter, so a leaf cannot claim the common words before the
+  background learns them (shim Param `gateBackgroundInit`).
   A document with no open topic in a round sits it out (no CAVI, zero statistics, no
   alpha group). The MLlib shim's `DagGatedLDA` gains `gateClock`
   and `gateBackgroundOpen` (fit-identity Params, passed

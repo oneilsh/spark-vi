@@ -818,18 +818,22 @@ def test_seed_help_says_unset_is_nondeterministic_and_getseed_is_ignored():
     assert not est.isSet("seed") and isinstance(est.getSeed(), int)
 
 
-@pytest.mark.parametrize("gate_warm,seed_mode,opt_alpha,bg_open",
-                         [(0, "subtree", False, "start"), (1, "subtree", False, "start"),
-                          (1, "balanced", True, "start"), (1, "subtree", True, "last")])
+@pytest.mark.parametrize("gate_warm,seed_mode,opt_alpha,bg_open,bg_init",
+                         [(0, "subtree", False, "start", "random"),
+                          (1, "subtree", False, "start", "random"),
+                          (1, "balanced", True, "start", "random"),
+                          (1, "subtree", True, "last", "random"),
+                          (1, "balanced", False, "start", "corpus")])
 def test_local_engine_matches_the_spark_engine_in_full_batch(spark, gate_warm,
                                                              seed_mode, opt_alpha,
-                                                             bg_open):
+                                                             bg_open, bg_init):
     """engine='local' runs the same model, schedule and seeds in the driver's memory
     (LocalRunner over forked workers; the seed pass and the alpha histogram read the
     collected documents); in full batch the fit equals the Spark fit up to summation
     order, and the model and its node set are the same. The "last" case adds a
     late, seeded background, so both engines skip the same documents (no open
-    topic) in the warm rounds."""
+    topic) in the warm rounds. The "corpus" case starts the background at the
+    corpus average (its seed row from the same seed pass on either engine)."""
     df = _df(spark)
     if bg_open != "start":
         # Interior-only and labelled-background documents: no open topic in round 0.
@@ -838,7 +842,7 @@ def test_local_engine_matches_the_spark_engine_in_full_batch(spark, gate_warm,
              for lab in (["1"], [], ["2"])] * 3, df.schema))
     kw = dict(maxIter=4, gateWarm=gate_warm, gateSeedLeaves=bool(gate_warm),
               gateSeedMode=seed_mode, optimizeDocConcentration=opt_alpha,
-              gateBackgroundOpen=bg_open)
+              gateBackgroundOpen=bg_open, gateBackgroundInit=bg_init)
     a = _est(**kw).fit(df)
     b = _est(engine="local", localProcesses=2, **kw).fit(df)
     la, lb = a.result.global_params["lambda"], b.result.global_params["lambda"]
@@ -979,3 +983,108 @@ def test_progress_log_names_node_heights_and_background_open(spark, capsys):
     assert "over node heights 0..1" in log
     assert "background opens at iter 4" in log
     assert "full gate from iter 4" in log
+
+
+# --------------------------------------------------------------------------- #
+# gateBackgroundInit: the corpus-average background at iteration 0.          #
+# --------------------------------------------------------------------------- #
+
+def test_gate_background_init_default_and_roundtrip(tmp_path, spark):
+    from spark_vi.mllib.topic.dag_gated_lda import (DagGatedLDAEstimator,
+                                                    DagGatedLDAModel,
+                                                    _FIT_IDENTITY_PARAMS)
+    est = DagGatedLDAEstimator()
+    assert est.getGateBackgroundInit() == "random"
+    assert "gateBackgroundInit" in _FIT_IDENTITY_PARAMS
+    est.setGateBackgroundInit("corpus")
+    est.write().overwrite().save(str(tmp_path / "est"))
+    assert DagGatedLDAEstimator.load(str(tmp_path / "est")).getGateBackgroundInit() \
+        == "corpus"
+    model = _est(gateWarm=1, gateSeedLeaves=True, gateBackgroundInit="corpus",
+                 maxIter=2).fit(_df(spark))
+    model.save(str(tmp_path / "m"))
+    assert DagGatedLDAModel.load(str(tmp_path / "m")).getGateBackgroundInit() == "corpus"
+    assert model.result.metadata["fit_identity"]["gateBackgroundInit"] == "corpus"
+
+
+def test_gate_background_init_is_validated_before_the_data_is_read():
+    with pytest.raises(ValueError, match="gateBackgroundInit must be one of"):
+        _est(gateBackgroundInit="flat")._fit(None)
+
+
+@pytest.mark.parametrize("kw,why", [
+    (dict(gateWarm=0), "gateWarm"),
+    (dict(gateWarm=1, gateBackgroundOpen="last"), "gateBackgroundOpen"),
+])
+def test_gate_background_init_warns_when_ignored(kw, why):
+    msgs = _est(gateBackgroundInit="corpus", **kw)._ignored_seed_extras()
+    assert any("gateBackgroundInit" in m and "ignored" in m and why in m for m in msgs)
+    assert not any("gateBackgroundInit" in m for m in
+                   _est(gateWarm=1, gateBackgroundInit="corpus")._ignored_seed_extras())
+    msgs = _est(gateWarm=1, gateBackgroundInit="corpus").setGateNBg(0)\
+        ._ignored_seed_extras()
+    assert any("gateBackgroundInit" in m and "gateNBg" in m for m in msgs)
+
+
+def _spy_gate_schedule(monkeypatch):
+    from spark_vi.models.topic.dag_gated_lda import DagGatedOnlineLDA
+    seen = {}
+    orig = DagGatedOnlineLDA.set_gate_schedule
+
+    def spy(self, warm, open_seed=None, init_seed=None, **kw):
+        seen["init_seed"] = None if init_seed is None else np.array(init_seed)
+        seen["kw"] = dict(kw)
+        return orig(self, warm, open_seed=open_seed, init_seed=init_seed, **kw)
+
+    monkeypatch.setattr(DagGatedOnlineLDA, "set_gate_schedule", spy)
+    return seen
+
+
+@pytest.mark.parametrize("open_seed,leaves", [(True, True), (True, False),
+                                              (False, False)])
+def test_gate_background_init_reaches_the_engine(spark, monkeypatch, open_seed, leaves):
+    """gateBackgroundInit='corpus' reaches set_gate_schedule, with an init seed whose
+    background rows hold every document's counts: from the seed pass, or (without
+    gateOpenSeed) from one all-documents pass; the fit runs and its start moved."""
+    seen = _spy_gate_schedule(monkeypatch)
+    df = _df(spark, n=60)
+    colsum = np.zeros(30)
+    for r in df.collect():
+        colsum[r.features.indices] += r.features.values
+    kw = dict(gateWarm=1, gateOpenSeed=open_seed, gateSeedLeaves=leaves, maxIter=2)
+    model = _est(gateBackgroundInit="corpus", **kw).fit(df)
+    assert seen["kw"]["background_init"] == "corpus"
+    init = seen["init_seed"]
+    for k in range(2):                       # gateNBg=2
+        np.testing.assert_array_equal(init[k], colsum)
+    assert init[2:].any() == leaves
+    base = _est(**kw).fit(df)
+    assert seen["kw"]["background_init"] == "random"
+    assert not np.array_equal(model.result.global_params["lambda"][:2],
+                              base.result.global_params["lambda"][:2])
+    assert np.isfinite(model.result.global_params["lambda"]).all()
+
+
+def test_ignored_gate_background_init_is_not_passed_on(spark, monkeypatch):
+    seen = _spy_gate_schedule(monkeypatch)
+    _est(gateWarm=1, gateBackgroundOpen="last", gateBackgroundInit="corpus",
+         maxIter=1).fit(_df(spark))
+    assert seen["kw"]["background_init"] == "random"
+    assert seen["init_seed"] is None
+
+
+def test_resume_reads_a_missing_background_init_key_as_random(tmp_path, spark):
+    df = _df(spark)
+    ck = tmp_path / "ck"
+    a = _est(maxIter=1, seed=1, gateWarm=1, gateSeedLeaves=True)
+    a.setSaveDir(str(ck))
+    a.fit(df)
+    man = json.loads((ck / "manifest.json").read_text())
+    assert man["metadata"]["fit_identity"]["gateBackgroundInit"] == "random"
+    del man["metadata"]["fit_identity"]["gateBackgroundInit"]
+    (ck / "manifest.json").write_text(json.dumps(man))
+    with pytest.raises(ValueError, match=r"gateBackgroundInit: checkpoint 'random'"):
+        _est(maxIter=1, seed=1, gateWarm=1, gateSeedLeaves=True, resumeFrom=str(ck),
+             gateBackgroundInit="corpus").fit(df)
+    assert _est(maxIter=1, seed=1, gateWarm=1, gateSeedLeaves=True,
+                resumeFrom=str(ck)).fit(df).result.n_iterations == 2

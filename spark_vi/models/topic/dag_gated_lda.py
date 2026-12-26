@@ -162,6 +162,7 @@ class DagGatedOnlineLDA(OnlineLDA):
         self._init_seed = None
         self.gate_clock = "global"
         self.background_open = "start"
+        self.background_init = "random"
         self._gate_tau0 = None
         self._gate_kappa = None
         # Caller-owned, JSON-ready extras merged into `get_metadata` (so they ride
@@ -171,10 +172,12 @@ class DagGatedOnlineLDA(OnlineLDA):
 
     _GATE_CLOCKS = ("global", "block")
     _BACKGROUND_OPEN = ("start", "after_leaves", "last")
+    _BACKGROUND_INIT = ("random", "corpus")
 
     def set_gate_schedule(self, warm: int, open_seed: np.ndarray | None = None,
                           init_seed: np.ndarray | None = None, *,
                           clock: str = "global", background_open: str = "start",
+                          background_init: str = "random",
                           tau0: float | None = None, kappa: float | None = None) -> None:
         """Fit in ROUNDS by node height: leaves first, then each level up.
 
@@ -206,8 +209,9 @@ class DagGatedOnlineLDA(OnlineLDA):
         that domain's lambda as it was, so a profile that covers only the primary
         domain replaces only that domain's start.
 
-        Two opt-in options (the defaults, `clock="global"` and
-        `background_open="start"`, are today's schedule, byte-identical):
+        Three opt-in options (the defaults, `clock="global"`,
+        `background_open="start"` and `background_init="random"`, are today's
+        schedule, byte-identical):
 
         `clock="block"`: each block's lambda step runs on its OWN clock, started
         when the block opens: rho_k = (tau0 + (gate_iter - gate_open_at[k]) + 1)^-kappa,
@@ -245,6 +249,28 @@ class DagGatedOnlineLDA(OnlineLDA):
         since the background would silently open unseeded; `open_seed=None` means
         every late block, the background included, opens unseeded.
 
+        `background_init`: how the background rows start under
+        `background_open="start"`. "random" (default): the random Gamma(100, 1/100)
+        rows, near-flat. "corpus" (experimental): each background row starts at the
+        corpus average, `init_seed`'s background row (all documents' word counts:
+        `leaves_first_seeds(..., background_init=True)`) normalized and scaled to the
+        mean row mass of the leaf rows just seeded from `init_seed`, times the
+        engine's usual independent Gamma(100, 1/100) jitter per entry (the
+        `_seed_rows` rule, its own jitter stream). The jitter is what separates the
+        background rows, as with "random"; only their mean moves. Why: a leaf starts
+        at its own documents' word counts, and those include the words common to
+        every document, so in the first steps a leaf topic can claim common words
+        before a near-flat background learns them. Started at the corpus rates, the
+        background competes for those words from the first step. This completes
+        one rule: every block starts at the mean of the documents it serves (a leaf
+        its own documents, an interior block its open-time seed, the background the
+        corpus); the plain volume-weighted corpus mean is the right one for the
+        background, whose job is the words common to everyone at their corpus
+        rates. Needs `warm > 0`, `background_open="start"` (a late background is
+        already seeded when it opens, from `open_seed`) and an `init_seed` whose
+        background rows have mass (refused otherwise); per domain under
+        multi-domain, like every seed. With no background topics it is a no-op.
+
         The state rides global_params (`gate_iter`, `gate_open_at`), so executors see
         the round every iteration and a resumed fit continues the schedule; the
         block clock is read from the same state, so a resumed fit keeps every clock
@@ -267,10 +293,19 @@ class DagGatedOnlineLDA(OnlineLDA):
                 raise ValueError(f"tau0 must be > 0, got {tau0!r}")
             if not 0 < kappa <= 1:
                 raise ValueError(f"kappa must be in (0, 1], got {kappa!r}")
-        nondefault = clock != "global" or background_open != "start"
+        if background_init not in self._BACKGROUND_INIT:
+            raise ValueError(f"background_init must be one of {self._BACKGROUND_INIT}, "
+                             f"got {background_init!r}")
+        nondefault = (clock != "global" or background_open != "start"
+                      or background_init != "random")
         if nondefault and int(warm) <= 0:
-            raise ValueError("clock / background_open options "
+            raise ValueError("clock / background_open / background_init options "
                              f"need a gate schedule (warm > 0), got warm={warm}")
+        if background_init == "corpus" and background_open != "start":
+            raise ValueError(
+                "background_init='corpus' is defined only under background_open='start' "
+                f"(got {background_open!r}): a late background is already seeded "
+                "from open_seed's background rows when it opens")
         # Validate the seeds before any assignment, so a rejected call leaves the
         # previous schedule intact.
         if int(warm) > 0:
@@ -283,10 +318,23 @@ class DagGatedOnlineLDA(OnlineLDA):
                     "but open_seed's background rows have no mass: build the seed with "
                     "gate_open_seed_counts(..., background=True), or pass "
                     "open_seed=None for an unseeded background")
+            if background_init == "corpus" and self.lay.n_bg:
+                if init_seed is None:
+                    raise ValueError(
+                        "background_init='corpus' needs an init_seed whose background "
+                        "rows hold all documents' word counts (and which seeds the leaf "
+                        "rows it takes its mass from): build it with "
+                        "leaves_first_seeds(..., background_init=True)")
+                if not (init_seed[:self.lay.n_bg].sum(axis=1) > 0).all():
+                    raise ValueError(
+                        "background_init='corpus', but init_seed's background rows "
+                        "have no mass: build it with "
+                        "leaves_first_seeds(..., background_init=True)")
         self.gate_warm = int(warm)
         self._init_seed = None
         self.gate_clock = clock
         self.background_open = background_open
+        self.background_init = background_init
         self._gate_tau0 = None if tau0 is None else float(tau0)
         self._gate_kappa = None if kappa is None else float(kappa)
         if self.gate_warm <= 0:
@@ -357,6 +405,13 @@ class DagGatedOnlineLDA(OnlineLDA):
                 rows[:self.lay.n_bg] = False
                 gp["lambda"] = self._seed_rows(gp["lambda"], rows, self._init_seed,
                                                ref=rows, t=-1)
+                if self.background_init == "corpus" and self.lay.n_bg:
+                    # The corpus-average background (set_gate_schedule), at the mean
+                    # mass of the leaf rows just seeded; its own jitter stream.
+                    bg = np.zeros(self.K, dtype=bool)
+                    bg[:self.lay.n_bg] = True
+                    gp["lambda"] = self._seed_rows(gp["lambda"], bg, self._init_seed,
+                                                   ref=rows, t=-2)
         return gp
 
     def _seed_rows(self, lam, rows, seed, *, ref, t):

@@ -319,7 +319,8 @@ def test_defaults_are_byte_identical(domains, explicit):
     exact = golden["platform"] == f"{platform.system()}-{platform.machine()}"
     docs = _docs()
     lay, m = _model(domains, optimize=True, docs=docs)
-    kw = {"clock": "global", "background_open": "start"} if explicit else {}
+    kw = ({"clock": "global", "background_open": "start", "background_init": "random"}
+          if explicit else {})
     m.set_gate_schedule(2, open_seed=gate_open_seed_counts(docs, lay, 12), **kw)
     np.random.seed(0)
     gp = _fit_rm(m, docs, 6)[-1]
@@ -550,3 +551,188 @@ def test_rejected_set_gate_schedule_leaves_no_partial_state():
              m._gate_tau0, m._gate_kappa, m._gate_H, m._topic_height)
     assert after[:-1] == before[:-1]
     assert np.array_equal(after[-1], before[-1])
+
+
+# --- Corpus-seeded background at iteration 0 (opt-in; issue #29) ---------------------
+
+def _colsum(docs, V=12):
+    out = np.zeros(V)
+    for d in docs:
+        out[d.indices] += d.counts
+    return out
+
+
+def _corpus_init(docs, lay, V=12):
+    """A leaf init_seed (each leaf's own documents) with the background rows holding
+    every document's counts: what `leaves_first_seeds(..., leaves=True,
+    background_init=True)` returns, built here by hand."""
+    from spark_vi.models.topic.gated_init import gate_open_seed_counts
+    full = gate_open_seed_counts(docs, lay, V, leaves=True)
+    init = np.zeros_like(full)
+    for u in lay.nodes:
+        if lay.height(u) == 0:
+            init[lay.block[u]] = full[lay.block[u]]
+    init[:lay.n_bg] = _colsum(docs, V)
+    return init
+
+
+@pytest.mark.parametrize("domains", [None, [8, 4]])
+def test_corpus_background_rows_equal_the_formula(domains):
+    """background_init="corpus": each background row is eta + mass * corpus rate *
+    jitter, with mass the mean row mass of the seeded leaf rows and the jitter
+    _seed_rows' Gamma(100, 1/100) draw for t=-2; per domain under multi-domain.
+    Every other row is the "random" start, byte for byte."""
+    docs = _docs()
+    lay, ref_m = _model(domains)
+    init = _corpus_init(docs, lay)
+    ref_m.set_gate_schedule(2, init_seed=init)
+    want = ref_m.initialize_global(None)
+    _, m = _model(domains)
+    m.set_gate_schedule(2, init_seed=init, background_init="corpus")
+    assert m.background_init == "corpus"
+    got = m.initialize_global(None)
+    lam_w = want["lambda"] if domains else {0: want["lambda"]}
+    lam_g = got["lambda"] if domains else {0: got["lambda"]}
+    bounds = np.concatenate([[0], np.cumsum(domains or [12])]).astype(int)
+    leaves = np.zeros(lay.K, bool)
+    leaves[lay.block[3] + lay.block[4]] = True
+    bg = list(range(lay.n_bg))
+    for d in lam_w:
+        jit = np.random.default_rng((0 * 1_000_003 - 2 + 7) % (2 ** 32)).gamma(
+            100.0, 1.0 / 100.0, size=(lay.n_bg, bounds[d + 1] - bounds[d]))
+        corpus = init[0, bounds[d]:bounds[d + 1]]
+        mass = lam_w[d][leaves].sum(axis=1).mean()
+        rows = 0.02 + mass * (corpus / corpus.sum()) * jit
+        assert np.array_equal(lam_g[d][bg], rows)
+        assert np.array_equal(lam_g[d][lay.n_bg:], lam_w[d][lay.n_bg:])
+        # Mass: the jitter-free row mass is the mean seeded leaf mass.
+        np.testing.assert_allclose(((lam_g[d][bg] - 0.02) / jit).sum(axis=1), mass,
+                                   rtol=1e-12)
+        # The jitter separates the background rows.
+        assert not np.array_equal(lam_g[d][0], lam_g[d][1])
+    assert np.array_equal(got["gate_open_at"], want["gate_open_at"])
+
+
+def test_corpus_background_needs_start_warm_and_a_background_seed():
+    docs = _docs()
+    lay, m = _model()
+    init = _corpus_init(docs, lay)
+    with pytest.raises(ValueError, match="background_init"):
+        m.set_gate_schedule(2, init_seed=init, background_init="flat")
+    with pytest.raises(ValueError, match="warm"):
+        m.set_gate_schedule(0, init_seed=init, background_init="corpus")
+    for when in ("after_leaves", "last"):
+        with pytest.raises(ValueError, match="background_open='start'"):
+            m.set_gate_schedule(2, init_seed=init, background_init="corpus",
+                                background_open=when)
+    with pytest.raises(ValueError, match="init_seed"):
+        m.set_gate_schedule(2, background_init="corpus")
+    no_bg = init.copy()
+    no_bg[:lay.n_bg] = 0.0
+    with pytest.raises(ValueError, match="background rows have no mass"):
+        m.set_gate_schedule(2, init_seed=no_bg, background_init="corpus")
+    one_bg = init.copy()
+    one_bg[1] = 0.0
+    with pytest.raises(ValueError, match="background rows have no mass"):
+        m.set_gate_schedule(2, init_seed=one_bg, background_init="corpus")
+    # A rejected call leaves the previous schedule intact.
+    m.set_gate_schedule(3, clock="block", tau0=TAU0, kappa=KAPPA)
+    before = (m.gate_warm, m.gate_clock, m.background_open, m.background_init)
+    with pytest.raises(ValueError):
+        m.set_gate_schedule(2, init_seed=no_bg, background_init="corpus")
+    assert (m.gate_warm, m.gate_clock, m.background_open, m.background_init) == before
+    assert before[-1] == "random"
+
+
+def test_corpus_background_is_a_no_op_without_background_topics():
+    """n_bg = 0: there is no background to seed, so "corpus" needs no seed and the
+    start is the "random" start."""
+    lam = []
+    for bi in ("random", "corpus"):
+        lay = DagLayout(PARENT, n_bg=0, tpn=1)
+        m = DagGatedOnlineLDA(lay, 12, alpha=0.3, eta=0.02, random_seed=0)
+        m.set_gate_schedule(2, background_init=bi)
+        lam.append(m.initialize_global(None)["lambda"])
+    assert np.array_equal(*lam)
+
+
+def test_corpus_background_applies_only_at_initialisation():
+    """The background seed is read only by initialize_global: a resumed fit continues
+    the checkpoint whatever background_init the resuming model carries."""
+    docs = _docs()
+    init = _corpus_init(docs, _model()[0])
+
+    def make(bi):
+        _, m = _model(optimize=True, docs=docs)
+        m.set_gate_schedule(2, init_seed=init, background_init=bi)
+        return m
+
+    whole = _fit_rm(make("corpus"), docs, 6)
+    first = _fit_rm(make("corpus"), docs, 3)
+    for bi in ("corpus", "random"):
+        rest = _fit_rm(make(bi), docs, 3, gp=first[-1], t0=3)
+        _assert_same_fit(whole[3:], rest)
+    # ... and the start did move: the corpus fit is not the random fit.
+    other = _fit_rm(make("random"), docs, 1)
+    assert not np.array_equal(other[0]["lambda"], whole[0]["lambda"])
+
+
+def test_leaves_first_seeds_background_init_rows_hold_all_documents():
+    from spark_vi.models.topic.gated_init import leaves_first_seeds
+    lay = DagLayout(PARENT, n_bg=2, tpn=1)
+    docs = _docs()
+    colsum = _colsum(docs)
+    for mode in ("subtree", "balanced"):
+        own = {3: [0, 1], 4: [2]}
+        kw = dict(mode=mode, own_idx=own)
+        o0, i0 = leaves_first_seeds(docs, lay, 12, leaves=True, **kw)
+        o1, i1 = leaves_first_seeds(docs, lay, 12, leaves=True, background_init=True,
+                                    **kw)
+        np.testing.assert_array_equal(o1, o0)
+        for k in range(lay.n_bg):
+            np.testing.assert_array_equal(i1[k], colsum)
+        np.testing.assert_array_equal(i1[lay.n_bg:], i0[lay.n_bg:])
+        # leaves=False: the init seed holds only the background rows.
+        o2, i2 = leaves_first_seeds(docs, lay, 12, background_init=True, **kw)
+        o3, i3 = leaves_first_seeds(docs, lay, 12, **kw)
+        assert i3 is None
+        np.testing.assert_array_equal(o2, o3)
+        for k in range(lay.n_bg):
+            np.testing.assert_array_equal(i2[k], colsum)
+        assert not i2[lay.n_bg:].any()
+        # With a late background's seed too, both seeds carry the corpus rows.
+        o4, i4 = leaves_first_seeds(docs, lay, 12, background=True,
+                                    background_init=True, **kw)
+        np.testing.assert_array_equal(o4[:lay.n_bg], i4[:lay.n_bg])
+        np.testing.assert_array_equal(o4[lay.n_bg:], o3[lay.n_bg:])
+
+
+def test_leaves_first_seeds_background_init_feeds_the_engine():
+    """The seed builder's output is accepted by the engine and seeds the background."""
+    from spark_vi.models.topic.gated_init import leaves_first_seeds
+    docs = _docs()
+    lay, m = _model()
+    open_seed, init = leaves_first_seeds(docs, lay, 12, leaves=True,
+                                         background_init=True)
+    m.set_gate_schedule(2, open_seed=open_seed, init_seed=init,
+                        background_init="corpus")
+    lam = m.initialize_global(None)["lambda"]
+    np.testing.assert_array_equal(init[:lay.n_bg], _corpus_init(docs, lay)[:lay.n_bg])
+    rate = lam[0] / lam[0].sum()
+    assert np.corrcoef(rate, _colsum(docs))[0, 1] > 0.9
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mode", ["subtree", "balanced"])
+@pytest.mark.parametrize("leaves", [False, True])
+def test_in_memory_background_init_seed_equals_the_rdd_seed(spark, mode, leaves):
+    from spark_vi.models.topic.gated_init import leaves_first_seeds
+    lay = DagLayout(PARENT, n_bg=1, tpn=1)
+    docs = _docs(V=12, n=80, seed=3)
+    own = {3: [0, 1], 4: [2]}
+    kw = dict(mode=mode, own_idx=own, leaves=leaves, background_init=True)
+    oa, ia = leaves_first_seeds(docs, lay, 12, **kw)
+    ob, ib = leaves_first_seeds(spark.sparkContext.parallelize(docs, 3), lay, 12, **kw)
+    assert ia[:lay.n_bg].any()
+    np.testing.assert_array_equal(oa, ob)
+    np.testing.assert_array_equal(ia, ib)

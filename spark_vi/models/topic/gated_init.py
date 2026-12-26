@@ -115,24 +115,37 @@ def all_documents_counts(docs, lay, V: int) -> np.ndarray:
 
 def leaves_first_seeds(docs, lay, V: int, *, mode: str = "subtree",
                        own_idx: dict | None = None, leaves: bool = False,
-                       background: bool = False):
+                       background: bool = False, background_init: bool = False):
     """`(open_seed, init_seed)` for `DagGatedOnlineLDA.set_gate_schedule`: the seed
     pass (`gate_open_seed_counts`) split the way the schedule applies it. With
     `leaves`, the leaf rows (height 0) move to `init_seed`, applied at iteration 0,
     and `open_seed` keeps the rows applied as later blocks open; without it
     `init_seed` is None. With `background`, the background rows (all documents'
     counts) stay in `open_seed`: a late background opens like any later block.
+
+    With `background_init`, `init_seed`'s background rows hold all documents' word
+    counts (`all_documents_counts`' row), the iteration-0 corpus-average background
+    of `set_gate_schedule(background_init="corpus")`; without `leaves` the returned
+    `init_seed` then holds only those rows. The row comes from the same pass (the
+    pass's all-documents accumulator, `background=True`), so it costs no extra pass
+    over the documents; `open_seed`'s background rows stay as `background` sets them.
     `docs`: an RDD or an in-memory iterable, as in `gate_open_seed_counts`."""
     seed = gate_open_seed_counts(docs, lay, V, mode=mode, own_idx=own_idx,
-                                 leaves=leaves, background=background)
-    if not leaves:
+                                 leaves=leaves, background=background or background_init)
+    corpus = seed[:lay.n_bg].copy() if background_init else None
+    if background_init and not background:
+        seed[:lay.n_bg] = 0.0
+    if not leaves and not background_init:
         return seed, None
     init = np.zeros_like(seed)
-    for u in lay.nodes:
-        if lay.height(u) == 0:
-            for k in lay.block[u]:
-                init[k] = seed[k]
-                seed[k] = 0.0
+    if leaves:
+        for u in lay.nodes:
+            if lay.height(u) == 0:
+                for k in lay.block[u]:
+                    init[k] = seed[k]
+                    seed[k] = 0.0
+    if background_init:
+        init[:lay.n_bg] = corpus
     return seed, init
 
 
