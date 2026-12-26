@@ -72,7 +72,8 @@ Metrics (per fit)
   `interior_recovery_own` / `interior_recovery_no_own` split interior nodes by
   whether they have labelled documents of their own.
 - `background_leak`: the mean over node blocks of the share of the block's data mass
-  (lambda - eta) on the background words.
+  (lambda - eta) on the background words; a block with zero data mass has no share
+  and is left out (it is counted in `dead_blocks`).
 - `dead_blocks`: node blocks whose data mass (lambda - eta summed over the row) is < 1.
 - `wall_s`: the fit's wall time.
 """
@@ -181,6 +182,13 @@ def simulate(seed, *, n_docs=4000):
         words.append(w)
 
     ns = fit_node_set(DAG, labels, min_docs_per_node=threshold)
+    # Every metric's denominator and the own / no-own split assume the whole planted
+    # DAG is kept: an n_docs that prunes or splices a node must fail, not quietly
+    # score a different node set.
+    assert not ns.pruned and not ns.spliced and len(ns.engine_id) == len(NODES), (
+        f"n_docs={n_docs} does not keep every planted node (threshold {threshold}): "
+        f"pruned {sorted(ns.pruned)}, spliced {list(ns.spliced)}, "
+        f"kept {len(ns.engine_id)} of {len(NODES)}")
     docs = []
     for lab, w in zip(labels, words):
         idx, cnt = np.unique(w, return_counts=True)
@@ -227,7 +235,9 @@ def run_variant(docs, dag, truth, *, clock, background_open, seed, iters=120):
                     "own" if u in truth["own"] else "no_own")
             rec[kind].append(hit)
             mass = data[k].sum()
-            leak.append(data[k, bg].sum() / mass if mass > 0 else 0.0)
+            # a zero-mass row has no share; it is left to dead_blocks, so it
+            # cannot pull the average leak down
+            leak.append(data[k, bg].sum() / mass if mass > 0 else np.nan)
             dead += int(mass < 1.0)
 
     def mean(xs):
@@ -237,7 +247,8 @@ def run_variant(docs, dag, truth, *, clock, background_open, seed, iters=120):
             "interior_recovery": mean(rec["own"] + rec["no_own"]),
             "interior_recovery_own": mean(rec["own"]),
             "interior_recovery_no_own": mean(rec["no_own"]),
-            "background_leak": mean(leak),
+            "background_leak": (float(np.nanmean(leak))
+                                if np.isfinite(leak).any() else float("nan")),
             "dead_blocks": dead,
             "wall_s": wall}
 
