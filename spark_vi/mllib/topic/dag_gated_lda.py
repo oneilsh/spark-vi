@@ -99,8 +99,7 @@ _ETA_KEY = "topic_concentration"    # the fit's resolved eta (one value, or per 
 _FIT_KEY = "fit_identity"
 _FIT_IDENTITY_PARAMS = ("docConcentration", "optimizeDocConcentration", "gateWarm",
                         "gateOpenSeed", "gateSeedMode", "gateSeedLeaves", "nodeTerms",
-                        "gateSeedProfile", "gateClock", "gateBackgroundOpen",
-                        "gateBackgroundSeedScale")
+                        "gateSeedProfile", "gateClock", "gateBackgroundOpen")
 
 
 def _row_to_gated_document(row, features_cols, domain_sizes, frontier_fn,
@@ -414,14 +413,6 @@ class _DagGatedLDAParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams
         "sink exists. Experimental. Default 'start'.",
         typeConverter=TypeConverters.toString,
     )
-    gateBackgroundSeedScale = Param(
-        Params._dummy(), "gateBackgroundSeedScale",
-        "with gateWarm > 0 and a late gateBackgroundOpen: the factor on the "
-        "background's open-time seed counts (all documents' term counts), so the "
-        "seed can be made a weaker or stronger prior than the data. Experimental. "
-        "Default 1.0.",
-        typeConverter=TypeConverters.toFloat,
-    )
     featuresCols = Param(
         Params._dummy(), "featuresCols",
         "ordered list of per-domain vector columns. When set, each row's per-domain "
@@ -593,7 +584,7 @@ _PLAIN_PARAMS = (
     "optimizeDocConcentration", "gammaShape", "caviMaxIter", "caviTol", "labelsCol",
     "minDocsPerNode", "unknownLabels", "gateNBg", "gateTpn", "gateWarm",
     "gateOpenSeed", "gateSeedMode", "gateSeedLeaves", "gateClock",
-    "gateBackgroundOpen", "gateBackgroundSeedScale", "featuresCols", "engine",
+    "gateBackgroundOpen", "featuresCols", "engine",
     "localProcesses",
 )
 
@@ -636,7 +627,7 @@ _DAG_GATED_LDA_DEFAULTS = dict(
     dagEdges="", labelsCol="labels", minDocsPerNode=1, unknownLabels="error",
     gateNBg=10, gateTpn=1,
     gateWarm=0, gateOpenSeed=True, gateSeedMode="balanced", gateSeedLeaves=False,
-    gateClock="global", gateBackgroundOpen="start", gateBackgroundSeedScale=1.0,
+    gateClock="global", gateBackgroundOpen="start",
     featuresCols=[], vocabularies="", nodeTerms="", gateSeedProfile="",
     engine="spark", localProcesses=0,
     # docConcentration / topicConcentration / seed: no default (isSet; unset = 1/K,
@@ -816,7 +807,6 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         gateSeedLeaves: bool = False,
         gateClock: str = "global",
         gateBackgroundOpen: str = "start",
-        gateBackgroundSeedScale: float = 1.0,
         featuresCols: list[str] | None = None,
         vocabularies=None,
         nodeTerms=None,
@@ -906,17 +896,12 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         gateWarm > 0; nodeTerms is read only by the balanced open-time seed
         (gateOpenSeed and gateSeedMode='balanced'). gateSeedProfile does not need
         gateOpenSeed: it seeds leaves at iteration 0 and later blocks when they open
-        either way. gateBackgroundOpen and gateBackgroundSeedScale need background
-        topics (gateNBg > 0); gateBackgroundSeedScale also needs a late
-        gateBackgroundOpen and an open-time seed: gateOpenSeed, or a
-        gateSeedProfile (a profile on a non-leaf node makes one, and its background
-        rows are then seeded too; a profile on leaves only does not, which only the
-        fit can tell, so `_gate_seeds` reports that case)."""
+        either way. gateBackgroundOpen needs background topics (gateNBg > 0)."""
         nt, prof = self.getNodeTerms(), self.getGateSeedProfile()
         out = []
         if int(self.getOrDefault("gateWarm")) <= 0:
-            for name, dflt in (("gateClock", "global"), ("gateBackgroundOpen", "start"),
-                               ("gateBackgroundSeedScale", 1.0)):
+            for name, dflt in (("gateClock", "global"),
+                               ("gateBackgroundOpen", "start")):
                 if self.getOrDefault(name) != dflt:
                     out.append(f"{name} is set but ignored: it applies only with the "
                                f"leaves-first schedule (gateWarm > 0; it is 0)")
@@ -925,23 +910,10 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
                     out.append(f"{name} is set but ignored: seeds apply only with the "
                                f"leaves-first schedule (gateWarm > 0; it is 0)")
             return out
-        bg_open = str(self.getOrDefault("gateBackgroundOpen"))
-        scale = float(self.getOrDefault("gateBackgroundSeedScale"))
-        if int(self.getOrDefault("gateNBg")) <= 0:
-            for name, dflt in (("gateBackgroundOpen", "start"),
-                               ("gateBackgroundSeedScale", 1.0)):
-                if self.getOrDefault(name) != dflt:
-                    out.append(f"{name} is set but ignored: there are no background "
-                               "topics (gateNBg is 0)")
-        elif scale != 1.0:
-            if bg_open == "start":
-                out.append("gateBackgroundSeedScale is set but ignored: it scales the "
-                           "seed of a late background, and gateBackgroundOpen is "
-                           "'start'")
-            elif not bool(self.getOrDefault("gateOpenSeed")) and not prof:
-                out.append("gateBackgroundSeedScale is set but ignored: the late "
-                           "background opens unseeded (gateOpenSeed is False and no "
-                           "gateSeedProfile is set)")
+        if (int(self.getOrDefault("gateNBg")) <= 0
+                and self.getOrDefault("gateBackgroundOpen") != "start"):
+            out.append("gateBackgroundOpen is set but ignored: there are no background "
+                       "topics (gateNBg is 0)")
         if nt:
             if not bool(self.getOrDefault("gateOpenSeed")):
                 out.append("nodeTerms is set but ignored: it is read only by the "
@@ -1056,11 +1028,6 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
             from spark_vi.models.topic.gated_init import all_documents_counts
             seed[:lay.n_bg] = all_documents_counts(docs, lay, vocab_size)
             bg_note = "; late background seeded from all documents' counts"
-        elif (late_bg and seed is None
-              and float(self.getOrDefault("gateBackgroundSeedScale")) != 1.0):
-            print(f"{_LOG} WARNING: gateBackgroundSeedScale is set but ignored: the "
-                  "late background opens unseeded (no open-time seed: gateOpenSeed is "
-                  "False and gateSeedProfile names no non-leaf node)", flush=True)
         summary = (f"open-time seed "
                    f"{'ON (' + mode + ')' if seed is not None else 'off'}"
                    + ("; leaf blocks seeded at iteration 0 from their own documents"
@@ -1189,7 +1156,7 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
     def _check_gate_options(self) -> None:
         """Refuse a bad gate-schedule option before the node set, the document
         cache and the seed pass (the engine's `set_gate_schedule` would refuse it
-        only after them). The enums and the seed scale are checked whatever
+        only after them). The enums are checked whatever
         gateWarm is; the step-size Params only when the per-block clock will use
         them (gateClock='block', gateWarm > 0)."""
         clock = self.getOrDefault("gateClock")
@@ -1200,9 +1167,6 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         if bg_open not in DagGatedOnlineLDA._BACKGROUND_OPEN:
             raise ValueError(f"gateBackgroundOpen must be one of "
                              f"{DagGatedOnlineLDA._BACKGROUND_OPEN}; got {bg_open!r}")
-        scale = float(self.getOrDefault("gateBackgroundSeedScale"))
-        if not (np.isfinite(scale) and scale > 0):
-            raise ValueError(f"gateBackgroundSeedScale must be > 0; got {scale!r}")
         if clock == "block" and int(self.getOrDefault("gateWarm")) > 0:
             kappa = float(self.getOrDefault("learningDecay"))
             tau0 = float(self.getOrDefault("learningOffset"))
@@ -1334,9 +1298,7 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
                     clock=str(self.getOrDefault("gateClock")),
                     background_open=str(self.getOrDefault("gateBackgroundOpen")),
                     tau0=float(self.getOrDefault("learningOffset")),
-                    kappa=float(self.getOrDefault("learningDecay")),
-                    background_seed_scale=float(
-                        self.getOrDefault("gateBackgroundSeedScale")))
+                    kappa=float(self.getOrDefault("learningDecay")))
                 th = engine._topic_height
                 node_H = int(th[lay.n_bg:].max()) if lay.nodes else 0
                 bg_at = (f"; background opens at iter {gw * int(th[0])}"

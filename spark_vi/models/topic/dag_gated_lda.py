@@ -162,7 +162,6 @@ class DagGatedOnlineLDA(OnlineLDA):
         self._init_seed = None
         self.gate_clock = "global"
         self.background_open = "start"
-        self.background_seed_scale = 1.0
         self._gate_tau0 = None
         self._gate_kappa = None
         # Caller-owned, JSON-ready extras merged into `get_metadata` (so they ride
@@ -176,8 +175,7 @@ class DagGatedOnlineLDA(OnlineLDA):
     def set_gate_schedule(self, warm: int, open_seed: np.ndarray | None = None,
                           init_seed: np.ndarray | None = None, *,
                           clock: str = "global", background_open: str = "start",
-                          tau0: float | None = None, kappa: float | None = None,
-                          background_seed_scale: float = 1.0) -> None:
+                          tau0: float | None = None, kappa: float | None = None) -> None:
         """Fit in ROUNDS by node height: leaves first, then each level up.
 
         Why: in a single-round gated fit a parent block can hold its dominant
@@ -242,7 +240,7 @@ class DagGatedOnlineLDA(OnlineLDA):
         zero statistics, no alpha-group entry. When the background opens late its
         rows are seeded from `open_seed`'s background rows (all documents' word
         counts: `gate_open_seed_counts(..., background=True)`), at the open node
-        rows' mean mass times `background_seed_scale`. An `open_seed` whose
+        rows' mean mass. An `open_seed` whose
         background rows are empty is refused (a ValueError) under a late background,
         since the background would silently open unseeded; `open_seed=None` means
         every late block, the background included, opens unseeded.
@@ -261,9 +259,6 @@ class DagGatedOnlineLDA(OnlineLDA):
         if background_open not in self._BACKGROUND_OPEN:
             raise ValueError(f"background_open must be one of {self._BACKGROUND_OPEN}, "
                              f"got {background_open!r}")
-        if not (np.isfinite(background_seed_scale) and background_seed_scale > 0):
-            raise ValueError(f"background_seed_scale must be > 0, "
-                             f"got {background_seed_scale!r}")
         if clock == "block":
             if tau0 is None or kappa is None:
                 raise ValueError("clock='block' needs tau0 and kappa (the runner's "
@@ -272,10 +267,9 @@ class DagGatedOnlineLDA(OnlineLDA):
                 raise ValueError(f"tau0 must be > 0, got {tau0!r}")
             if not 0 < kappa <= 1:
                 raise ValueError(f"kappa must be in (0, 1], got {kappa!r}")
-        nondefault = (clock != "global" or background_open != "start"
-                      or background_seed_scale != 1.0)
+        nondefault = clock != "global" or background_open != "start"
         if nondefault and int(warm) <= 0:
-            raise ValueError("clock / background_open / background_seed_scale options "
+            raise ValueError("clock / background_open options "
                              f"need a gate schedule (warm > 0), got warm={warm}")
         # Validate the seeds before any assignment, so a rejected call leaves the
         # previous schedule intact.
@@ -293,7 +287,6 @@ class DagGatedOnlineLDA(OnlineLDA):
         self._init_seed = None
         self.gate_clock = clock
         self.background_open = background_open
-        self.background_seed_scale = float(background_seed_scale)
         self._gate_tau0 = None if tau0 is None else float(tau0)
         self._gate_kappa = None if kappa is None else float(kappa)
         if self.gate_warm <= 0:
@@ -366,9 +359,9 @@ class DagGatedOnlineLDA(OnlineLDA):
                                                ref=rows, t=-1)
         return gp
 
-    def _seed_rows(self, lam, rows, seed, *, ref, t, scale=1.0):
+    def _seed_rows(self, lam, rows, seed, *, ref, t):
         """Replace `rows` of lambda (array or per-domain dict) with `seed`, per domain,
-        at the mean row mass of the `ref` rows times `scale`. A seed row with no mass in a domain
+        at the mean row mass of the `ref` rows. A seed row with no mass in a domain
         leaves that domain's row unchanged. A deterministic multiplicative jitter
         breaks ties between the topics of one block (tpn > 1)."""
         def one(lam_m, seed_m, eta_m):
@@ -383,8 +376,6 @@ class DagGatedOnlineLDA(OnlineLDA):
                 return lam_m
             r = ref if ref.any() else np.ones(len(ref), bool)
             mass = float(lam_m[r].sum(axis=1).mean())
-            if scale != 1.0:
-                mass *= scale
             rng = np.random.default_rng(
                 (int(self.random_seed or 0) * 1_000_003 + t + 7) % (2 ** 32))
             jit = rng.gamma(100.0, 1.0 / 100.0, size=sd.shape)
@@ -747,10 +738,8 @@ class DagGatedOnlineLDA(OnlineLDA):
             if (newly & bg).any():
                 # A late-opening background (background_open != "start"): seeded
                 # from every document's word counts, the corpus mean, as a node's
-                # seed is its documents' mean; scaled to the open node rows' mass
-                # times background_seed_scale.
-                lam = self._seed_rows(lam, newly & bg, self._open_seed, ref=ref, t=t,
-                                      scale=self.background_seed_scale)
+                # seed is its documents' mean; scaled to the open node rows' mass.
+                lam = self._seed_rows(lam, newly & bg, self._open_seed, ref=ref, t=t)
         return {"lambda": lam, "gate_iter": np.array(t + 1, dtype=np.int64),
                 "gate_open_at": open_at}
 

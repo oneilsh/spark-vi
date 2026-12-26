@@ -865,26 +865,21 @@ def test_gate_clock_params_default_and_roundtrip(tmp_path, spark):
     est = DagGatedLDAEstimator()
     assert est.getGateClock() == "global"
     assert est.getGateBackgroundOpen() == "start"
-    assert est.getGateBackgroundSeedScale() == 1.0
     est.setGateClock("block").setGateBackgroundOpen("last")
-    est.setGateBackgroundSeedScale(0.5)
-    assert (est.getGateClock(), est.getGateBackgroundOpen(),
-            est.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+    assert (est.getGateClock(), est.getGateBackgroundOpen()) == ("block", "last")
     est.write().overwrite().save(str(tmp_path / "est"))
     est2 = DagGatedLDAEstimator.load(str(tmp_path / "est"))
-    assert (est2.getGateClock(), est2.getGateBackgroundOpen(),
-            est2.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+    assert (est2.getGateClock(), est2.getGateBackgroundOpen()) == ("block", "last")
     model = _est(gateWarm=1, gateClock="block", gateBackgroundOpen="last",
-                 gateBackgroundSeedScale=0.5, maxIter=3).fit(_df(spark))
+                 maxIter=3).fit(_df(spark))
     model.save(str(tmp_path / "m"))
     back = DagGatedLDAModel.load(str(tmp_path / "m"))
-    assert (back.getGateClock(), back.getGateBackgroundOpen(),
-            back.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+    assert (back.getGateClock(), back.getGateBackgroundOpen()) == ("block", "last")
 
 
 def test_gate_options_are_fit_identity():
     from spark_vi.mllib.topic.dag_gated_lda import _FIT_IDENTITY_PARAMS
-    for name in ("gateClock", "gateBackgroundOpen", "gateBackgroundSeedScale"):
+    for name in ("gateClock", "gateBackgroundOpen"):
         assert name in _FIT_IDENTITY_PARAMS
 
 
@@ -903,7 +898,6 @@ def test_gate_options_reach_the_engine(spark):
 @pytest.mark.parametrize("kw,name", [
     (dict(gateClock="block"), "gateClock"),
     (dict(gateBackgroundOpen="last"), "gateBackgroundOpen"),
-    (dict(gateBackgroundSeedScale=2.0), "gateBackgroundSeedScale"),
 ])
 def test_gate_options_warn_when_ignored_without_gate_warm(kw, name):
     msgs = _est(gateWarm=0, **kw)._ignored_seed_extras()
@@ -921,7 +915,7 @@ def test_resume_reads_a_missing_fit_identity_key_as_the_default(tmp_path, spark)
     a.setSaveDir(str(ck))
     a.fit(df)
     man = json.loads((ck / "manifest.json").read_text())
-    for k in ("gateClock", "gateBackgroundOpen", "gateBackgroundSeedScale"):
+    for k in ("gateClock", "gateBackgroundOpen"):
         del man["metadata"]["fit_identity"][k]
     (ck / "manifest.json").write_text(json.dumps(man))
     with pytest.raises(ValueError, match=r"gateClock: checkpoint 'global'"):
@@ -967,27 +961,10 @@ def test_profile_only_seed_with_a_late_background_seeds_the_background(spark,
     (dict(gateWarm=1, gateClock="block", learningDecay=1.5), "learningDecay"),
     (dict(gateWarm=1, gateClock="block", learningDecay=0.0), "learningDecay"),
     (dict(gateWarm=1, gateClock="block", learningOffset=0.0), "learningOffset"),
-    (dict(gateBackgroundSeedScale=0.0), "gateBackgroundSeedScale must be"),
-    (dict(gateBackgroundSeedScale=float("nan")), "gateBackgroundSeedScale must be"),
 ])
 def test_gate_options_are_validated_before_the_data_is_read(kw, match):
     with pytest.raises(ValueError, match=match):
         _est(**kw)._fit(None)
-
-
-def test_ignored_background_seed_scale_with_gate_warm():
-    def msgs(**kw):
-        return [m for m in _est(gateWarm=1, gateBackgroundSeedScale=2.0,
-                                **kw)._ignored_seed_extras()
-                if "gateBackgroundSeedScale" in m]
-    assert msgs() and "'start'" in msgs()[0]
-    late = dict(gateBackgroundOpen="last")
-    assert msgs(gateOpenSeed=False, **late) and "gateOpenSeed" in msgs(
-        gateOpenSeed=False, **late)[0]
-    assert msgs(**late) == []
-    assert msgs(gateOpenSeed=False, vocabularies=[["a"]],
-                gateSeedProfile={"1": {"a": 1.0}}, **late) == []
-    assert _est(gateWarm=1, **late)._ignored_seed_extras() == []
 
 
 def test_late_background_is_reported_ignored_without_background_topics():

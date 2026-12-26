@@ -34,12 +34,12 @@ change is listed here.
   `"last"` opens the background block with height 1 / one round after the top node
   level, seeded from all documents' counts
   (`gate_open_seed_counts(..., background=True)`, `leaves_first_seeds(...,
-  background=True)`) at the open node rows' mean mass times `background_seed_scale`.
+  background=True)`) at the open node rows' mean mass.
   A document with no open topic in a round sits it out (no CAVI, zero statistics, no
-  alpha group). The MLlib shim's `DagGatedLDA` gains `gateClock`,
-  `gateBackgroundOpen` and `gateBackgroundSeedScale` (fit-identity Params, passed
+  alpha group). The MLlib shim's `DagGatedLDA` gains `gateClock`
+  and `gateBackgroundOpen` (fit-identity Params, passed
   through with `tau0 = learningOffset`, `kappa = learningDecay`). The defaults
-  (`clock="global"`, `background_open="start"`, scale 1.0) are byte-identical to
+  (`clock="global"`, `background_open="start"`) are byte-identical to
   before, with one exception, for `n_bg=0`: documents with no allowed topic (an empty
   frontier, or interior-only documents in a warm round) are skipped: `n_docs` no
   longer counts them, the theta-KL term and, with `optimize_alpha`, alpha go from NaN

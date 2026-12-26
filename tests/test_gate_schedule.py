@@ -451,26 +451,21 @@ def test_gate_open_seed_counts_background_rows_hold_all_documents():
 def test_background_seeded_with_all_documents_when_it_opens_late():
     from spark_vi.models.topic.gated_init import gate_open_seed_counts
     docs = _docs()
-    rows = {}
-    for scale in (1.0, 3.0):
-        lay, m = _model()
-        seed = gate_open_seed_counts(docs, lay, 12, background=True)
-        m.set_gate_schedule(2, open_seed=seed, background_open="last",
-                            background_seed_scale=scale)
-        hist = _fit(m, docs, 4)                 # seeded at t=3 for opening at 4
-        rows[scale] = hist[4]["lambda"][:lay.n_bg]
-        # The expected row, exactly: eta + mass * scale * corpus rate * jitter, where
-        # mass = the mean row mass of the open node rows (every node row is open by
-        # t=3 and none is reseeded then, so hist[4] holds them as the seed saw them)
-        # and the jitter is _seed_rows' deterministic Gamma(100, 1/100) draw for t=3.
-        mass = hist[4]["lambda"][lay.n_bg:].sum(axis=1).mean()
-        rate = seed[:lay.n_bg] / seed[:lay.n_bg].sum(axis=1, keepdims=True)
-        jit = np.random.default_rng((0 * 1_000_003 + 3 + 7) % (2 ** 32)).gamma(
-            100.0, 1.0 / 100.0, size=rate.shape)
-        np.testing.assert_allclose(rows[scale], 0.02 + mass * scale * rate * jit,
-                                   rtol=1e-12)
+    lay, m = _model()
+    seed = gate_open_seed_counts(docs, lay, 12, background=True)
+    m.set_gate_schedule(2, open_seed=seed, background_open="last")
+    hist = _fit(m, docs, 4)                     # seeded at t=3 for opening at 4
+    rows = hist[4]["lambda"][:lay.n_bg]
+    # The expected row, exactly: eta + mass * corpus rate * jitter, where
+    # mass = the mean row mass of the open node rows (every node row is open by
+    # t=3 and none is reseeded then, so hist[4] holds them as the seed saw them)
+    # and the jitter is _seed_rows' deterministic Gamma(100, 1/100) draw for t=3.
+    mass = hist[4]["lambda"][lay.n_bg:].sum(axis=1).mean()
+    rate = seed[:lay.n_bg] / seed[:lay.n_bg].sum(axis=1, keepdims=True)
+    jit = np.random.default_rng((0 * 1_000_003 + 3 + 7) % (2 ** 32)).gamma(
+        100.0, 1.0 / 100.0, size=rate.shape)
+    np.testing.assert_allclose(rows, 0.02 + mass * rate * jit, rtol=1e-12)
     assert np.array_equal(seed[0], seed[1]) and (seed[0] > 0).sum() > 1
-    np.testing.assert_allclose(rows[3.0] - 0.02, 3.0 * (rows[1.0] - 0.02), rtol=1e-10)
 
 
 def test_resume_keeps_clocks_and_closed_background():
@@ -503,8 +498,6 @@ def test_invalid_options_raise():
         m.set_gate_schedule(0, background_open="last")
     with pytest.raises(ValueError, match="warm"):
         m.set_gate_schedule(0, clock="block", tau0=TAU0, kappa=KAPPA)
-    with pytest.raises(ValueError, match="background_seed_scale"):
-        m.set_gate_schedule(2, background_seed_scale=0.0)
     with pytest.raises(ValueError, match="kappa"):
         m.set_gate_schedule(2, clock="block", tau0=TAU0, kappa=1.5)
 
@@ -546,15 +539,14 @@ def test_rejected_set_gate_schedule_leaves_no_partial_state():
     docs = _docs()
     lay, m = _model()
     m.set_gate_schedule(3, clock="block", tau0=TAU0, kappa=KAPPA)
-    before = (m.gate_warm, m.gate_clock, m.background_open, m.background_seed_scale,
+    before = (m.gate_warm, m.gate_clock, m.background_open,
               m._gate_tau0, m._gate_kappa, m._gate_H, m._topic_height.copy())
     no_bg = gate_open_seed_counts(docs, lay, 12)               # background rows empty
     with pytest.raises(ValueError, match="background rows have no mass"):
-        m.set_gate_schedule(2, open_seed=no_bg, background_open="last",
-                            background_seed_scale=2.0)
+        m.set_gate_schedule(2, open_seed=no_bg, background_open="last")
     with pytest.raises(ValueError, match="init_seed must be"):
         m.set_gate_schedule(2, init_seed=np.zeros((2, 2)), background_open="last")
-    after = (m.gate_warm, m.gate_clock, m.background_open, m.background_seed_scale,
+    after = (m.gate_warm, m.gate_clock, m.background_open,
              m._gate_tau0, m._gate_kappa, m._gate_H, m._topic_height)
     assert after[:-1] == before[:-1]
     assert np.array_equal(after[-1], before[-1])
