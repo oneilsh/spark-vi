@@ -425,12 +425,16 @@ def test_empty_open_set_document_contributes_nothing():
 
 
 def test_gate_open_seed_counts_background_rows_hold_all_documents():
-    from spark_vi.models.topic.gated_init import gate_open_seed_counts, leaves_first_seeds
+    from spark_vi.models.topic.gated_init import (all_documents_counts,
+                                                  gate_open_seed_counts,
+                                                  leaves_first_seeds)
     lay = DagLayout(PARENT, n_bg=2, tpn=1)
     docs = _docs()
     colsum = np.zeros(12)
     for d in docs:
         colsum[d.indices] += d.counts
+    np.testing.assert_array_equal(all_documents_counts(docs, lay, 12), colsum)
+    np.testing.assert_array_equal(all_documents_counts([], lay, 12), np.zeros(12))
     for mode in ("subtree", "balanced"):
         off = gate_open_seed_counts(docs, lay, 12, mode=mode)
         on = gate_open_seed_counts(docs, lay, 12, mode=mode, background=True)
@@ -517,3 +521,40 @@ def test_late_background_refuses_a_seed_without_background_rows(when):
     m.set_gate_schedule(2, open_seed=None, background_open=when)   # unseeded: allowed
     m.set_gate_schedule(2, open_seed=gate_open_seed_counts(docs, lay, 12, background=True),
                         background_open=when)
+
+
+def test_late_background_is_a_no_op_without_background_topics():
+    """n_bg = 0: there is no background to delay, so a late background_open adds
+    no round and the fit is the "start" fit, bit for bit (alpha groups included)."""
+    from collections import Counter
+    docs = [d for d in _docs() if d.frontier]          # no background to train
+    fits = []
+    for when in ("start", "after_leaves", "last"):
+        lay = DagLayout(PARENT, n_bg=0, tpn=2)
+        m = DagGatedOnlineLDA(lay, 12, alpha=0.3, eta=0.02, random_seed=0)
+        m.set_alpha_policy(Counter(d.frontier for d in docs), optimize=True)
+        m.set_gate_schedule(2, background_open=when)
+        assert m._gate_H == 1
+        np.random.seed(0)
+        fits.append(_fit_rm(m, docs, 5))
+    _assert_same_fit(fits[0], fits[1])
+    _assert_same_fit(fits[0], fits[2])
+
+
+def test_rejected_set_gate_schedule_leaves_no_partial_state():
+    from spark_vi.models.topic.gated_init import gate_open_seed_counts
+    docs = _docs()
+    lay, m = _model()
+    m.set_gate_schedule(3, clock="block", tau0=TAU0, kappa=KAPPA)
+    before = (m.gate_warm, m.gate_clock, m.background_open, m.background_seed_scale,
+              m._gate_tau0, m._gate_kappa, m._gate_H, m._topic_height.copy())
+    no_bg = gate_open_seed_counts(docs, lay, 12)               # background rows empty
+    with pytest.raises(ValueError, match="background rows have no mass"):
+        m.set_gate_schedule(2, open_seed=no_bg, background_open="last",
+                            background_seed_scale=2.0)
+    with pytest.raises(ValueError, match="init_seed must be"):
+        m.set_gate_schedule(2, init_seed=np.zeros((2, 2)), background_open="last")
+    after = (m.gate_warm, m.gate_clock, m.background_open, m.background_seed_scale,
+             m._gate_tau0, m._gate_kappa, m._gate_H, m._topic_height)
+    assert after[:-1] == before[:-1]
+    assert np.array_equal(after[-1], before[-1])

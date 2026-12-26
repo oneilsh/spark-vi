@@ -63,7 +63,10 @@ the full gate starts at iteration 12 (`start`, `after_leaves`) or 16 (`last`), s
 default 120 iterations leave over 100 steps after the full gate. Three background
 topics (`n_bg=3`), one topic per node (`tpn=1`), document concentration alpha = 0.5,
 topic-word concentration eta = 1/V (a Perks prior). The seed sets both the corpus and
-the fit (the model's initialisation and the minibatch draws).
+the fit (the model's initialisation and the minibatch draws). A late-background
+variant changes two things at once: the timing, and a background seeded at its
+opening from all documents' counts, while the baseline background starts from the
+random initialisation; the table confounds the two.
 
 Metrics (per fit)
 -----------------

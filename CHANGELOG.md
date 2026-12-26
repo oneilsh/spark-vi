@@ -40,9 +40,15 @@ change is listed here.
   `gateBackgroundOpen` and `gateBackgroundSeedScale` (fit-identity Params, passed
   through with `tau0 = learningOffset`, `kappa = learningDecay`). The defaults
   (`clock="global"`, `background_open="start"`, scale 1.0) are byte-identical to
-  before, with one exception: with `n_bg=0`, documents with an empty frontier are now
-  skipped under the defaults too, so `n_docs`, the ELBO terms and, with
-  `optimize_alpha`, alpha move from NaN to finite. `examples/dag_gated_schedule_sim.py`
+  before, with one exception, for `n_bg=0`: documents with no allowed topic (an empty
+  frontier, or interior-only documents in a warm round) are skipped: `n_docs` no
+  longer counts them, the theta-KL term and, with `optimize_alpha`, alpha go from NaN
+  to finite, and the per-token log-likelihood artefact is gone. With `n_bg=0` a late
+  `background_open` is a no-op. The shim validates the new Params before reading the
+  data, warns when one is set but ignored, seeds a late background from all
+  documents' counts (`gated_init.all_documents_counts`) when the open-time seed comes
+  from a `gateSeedProfile` alone, and resumes a checkpoint written before these
+  Params under their defaults. `examples/dag_gated_schedule_sim.py`
   compares the 2 x 3 variants over seeds on a planted DAG (depth 3, a multi-parent
   node, Zipf background words, two-node and unlabelled documents, nodes near the
   node-set threshold, interior-only documents).

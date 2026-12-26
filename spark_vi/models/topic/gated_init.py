@@ -99,6 +99,20 @@ def gate_open_seed_counts(docs, lay, V: int, *, mode: str = "subtree",
     return out
 
 
+def all_documents_counts(docs, lay, V: int) -> np.ndarray:
+    """(V,) summed word counts of ALL documents: the background rows of
+    `gate_open_seed_counts(..., background=True)` alone, in one pass that
+    accumulates a single row (so a caller that needs only the late background's
+    seed does not pay for every late node's row). Same float32 accumulation, so
+    the two agree exactly below 2^24 counts per word. `docs`: an RDD or an
+    in-memory iterable, as in `gate_open_seed_counts`."""
+    tot = _accumulate(docs, _subtree_part, _sum_or_none, lay, {_ALL_DOCS: 0}, V,
+                      depth=_seed_reduce_depth(1, V))
+    if tot is None:
+        return np.zeros(V, dtype=np.float64)
+    return tot[0].astype(np.float64)
+
+
 def leaves_first_seeds(docs, lay, V: int, *, mode: str = "subtree",
                        own_idx: dict | None = None, leaves: bool = False,
                        background: bool = False):

@@ -229,8 +229,11 @@ class DagGatedOnlineLDA(OnlineLDA):
         `background_open`: when the background block opens. "start" (default):
         from iteration 0. "after_leaves": with height 1 (at `warm`), adding no
         round when the DAG has an interior level (with only leaves, H = 0, it adds
-        one: the full gate starts at `warm`). "last": one round after the top node level, so the full gate starts
-        at `warm * (max_height + 1)`. Why: the background is otherwise the only
+        one: the full gate starts at `warm`). "last": one round after the top node
+        level, so the full gate starts at `warm * (max_height + 1)`. With no
+        background topics (`n_bg = 0`) there is nothing to delay: a late
+        `background_open` adds no round and the fit is the "start" fit. Why: the
+        background is otherwise the only
         block every document can use from iteration 0, the always-available sink
         for words whose node blocks are not open yet; delaying it makes the open
         node blocks claim those words first. A document with no open topic in a
@@ -246,8 +249,9 @@ class DagGatedOnlineLDA(OnlineLDA):
 
         The state rides global_params (`gate_iter`, `gate_open_at`), so executors see
         the round every iteration and a resumed fit continues the schedule; the
-        block clock is read from the same state, so a resumed fit, or an iteration
-        whose minibatch came up empty, keeps every clock consistent. The seeds
+        block clock is read from the same state, so a resumed fit keeps every clock
+        consistent (absent empty minibatches; the block clock counts M-steps, the
+        runner counts iterations). The seeds
         are driver-only (`__getstate__` drops them). The clock is M-steps
         (`gate_iter` advances in update_global), so an iteration whose minibatch came
         up empty does not advance the schedule. `warm=0` (the default) is the
@@ -273,6 +277,18 @@ class DagGatedOnlineLDA(OnlineLDA):
         if nondefault and int(warm) <= 0:
             raise ValueError("clock / background_open / background_seed_scale options "
                              f"need a gate schedule (warm > 0), got warm={warm}")
+        # Validate the seeds before any assignment, so a rejected call leaves the
+        # previous schedule intact.
+        if int(warm) > 0:
+            open_seed = self._checked_seed(open_seed, "open_seed")
+            init_seed = self._checked_seed(init_seed, "init_seed")
+            if (open_seed is not None and background_open != "start" and self.lay.n_bg
+                    and not (open_seed[:self.lay.n_bg].sum(axis=1) > 0).all()):
+                raise ValueError(
+                    f"background_open={background_open!r} opens the background late, "
+                    "but open_seed's background rows have no mass: build the seed with "
+                    "gate_open_seed_counts(..., background=True), or pass "
+                    "open_seed=None for an unseeded background")
         self.gate_warm = int(warm)
         self._init_seed = None
         self.gate_clock = clock
@@ -287,29 +303,30 @@ class DagGatedOnlineLDA(OnlineLDA):
         for u in self.lay.nodes:
             self._topic_height[self.lay.block[u]] = self.lay.height(u)
         node_H = int(self._topic_height.max()) if self.lay.nodes else 0
-        bg_height = {"start": -1, "after_leaves": 1, "last": node_H + 1}[background_open]
+        # n_bg = 0: no background to delay, so a late option is a no-op (-1).
+        bg_height = (-1 if self.lay.n_bg == 0 else
+                     {"start": -1, "after_leaves": 1,
+                      "last": node_H + 1}[background_open])
         self._topic_height[:self.lay.n_bg] = bg_height
         # The full gate starts once the highest block, node or background, is open.
         self._gate_H = max(node_H, bg_height)
-        if open_seed is not None:
-            open_seed = np.asarray(open_seed, dtype=np.float64)
-            if open_seed.shape != (self.K, self.V):
-                raise ValueError(f"open_seed must be (K, V) = ({self.K}, {self.V}), "
-                                 f"got {open_seed.shape}")
-            if (background_open != "start" and self.lay.n_bg
-                    and not (open_seed[:self.lay.n_bg].sum(axis=1) > 0).all()):
-                raise ValueError(
-                    f"background_open={background_open!r} opens the background late, "
-                    "but open_seed's background rows have no mass: build the seed with "
-                    "gate_open_seed_counts(..., background=True), or pass "
-                    "open_seed=None for an unseeded background")
         self._open_seed = open_seed
-        if init_seed is not None:
-            init_seed = np.asarray(init_seed, dtype=np.float64)
-            if init_seed.shape != (self.K, self.V):
-                raise ValueError(f"init_seed must be (K, V) = ({self.K}, {self.V}), "
-                                 f"got {init_seed.shape}")
         self._init_seed = init_seed
+
+    def _checked_seed(self, seed, name):
+        """`seed` as a float64 (K, V) array, or None; a ValueError on another shape."""
+        if seed is None:
+            return None
+        seed = np.asarray(seed, dtype=np.float64)
+        if seed.shape != (self.K, self.V):
+            raise ValueError(f"{name} must be (K, V) = ({self.K}, {self.V}), "
+                             f"got {seed.shape}")
+        return seed
+
+    @property
+    def _background_late(self) -> bool:
+        """Whether the schedule opens a background block after iteration 0."""
+        return self.background_open != "start" and self.lay.n_bg > 0
 
     def _gate_level(self, t: int):
         """Max open height at iteration t, or None (everything open)."""
@@ -533,9 +550,11 @@ class DagGatedOnlineLDA(OnlineLDA):
                 # the document sits the round out — no CAVI over an empty simplex,
                 # zero statistics, not counted. The runner's minibatch scale stays
                 # unbiased: in the full corpus this document contributes zero too.
-                # Under default options this also catches n_bg=0 with an empty
-                # frontier, which used to run CAVI on zero topics (n_docs, the ELBO
-                # terms and, with optimize_alpha, alpha went NaN; now finite).
+                # Under default options this also catches n_bg=0: a document with
+                # an empty frontier, or (warm > 0) an interior-only document in a
+                # warm round, used to run CAVI on zero topics. n_docs counted it,
+                # the theta-KL term and, with optimize_alpha, alpha went NaN, and
+                # its per-token log-likelihood was a phi_norm=1e-100 artefact.
                 continue
             if self.random_seed is None:
                 gamma_init = np.random.gamma(
@@ -688,7 +707,8 @@ class DagGatedOnlineLDA(OnlineLDA):
         state in global_params, so a resumed fit or an empty minibatch (no M-step,
         no advance) leaves it consistent. One Python-float evaluation per distinct
         clock value, the same arithmetic as the runner's scalar, so a block open from
-        iteration 0 gets bit-for-bit the global rate."""
+        iteration 0 gets bit-for-bit the global rate (absent empty minibatches; the
+        block clock counts M-steps, the runner counts iterations)."""
         t = int(global_params["gate_iter"])
         open_at = np.asarray(global_params["gate_open_at"], dtype=np.int64)
         rho = np.zeros(self.K, dtype=np.float64)
@@ -765,7 +785,10 @@ class DagGatedOnlineLDA(OnlineLDA):
         Hessian terms are exactly zero, yet left in, an empty group's digamma(0)
         turns the step into NaN and a one-topic group's all-zero Hessian row makes
         the solve singular. So such groups are left out. Under "start" every group
-        holds the background and the groups are today's, byte-identical.
+        holds the background and the groups are today's, byte-identical; the
+        exception is n_bg = 0, where a group can be empty under "start" too, and
+        `min_topics = 1` drops the empty ones (as it does for n_bg = 0 under a late
+        `background_open`, which is then a no-op: see `set_gate_schedule`).
         """
         nodes = self.lay.nodes
         B = self._block_sizes.shape[0]
@@ -777,7 +800,7 @@ class DagGatedOnlineLDA(OnlineLDA):
         # static group structure from the frontier histogram
         groups = [(fr, c, self._open_allowed(fr, max_height))
                   for fr, c in self._frontier_histogram.items()]
-        min_topics = 1 if self.background_open == "start" else 2
+        min_topics = 2 if self._background_late else 1
         groups = [g for g in groups if g[2].size >= min_topics]
         group_counts = np.array([c for _, c, _ in groups], dtype=np.float64)
         memb = np.zeros((len(groups), B), dtype=bool)
