@@ -889,3 +889,14 @@ def test_gate_options_reach_the_engine(spark):
     h_base = int(np.asarray(base.result.global_params["gate_open_at"]).max())
     h_opt = int(np.asarray(opt.result.global_params["gate_open_at"]).max())
     assert h_opt == h_base + 1
+
+
+@pytest.mark.parametrize("kw,name", [
+    (dict(gateClock="block"), "gateClock"),
+    (dict(gateBackgroundOpen="last"), "gateBackgroundOpen"),
+    (dict(gateBackgroundSeedScale=2.0), "gateBackgroundSeedScale"),
+])
+def test_gate_options_warn_when_ignored_without_gate_warm(kw, name):
+    msgs = _est(gateWarm=0, **kw)._ignored_seed_extras()
+    assert any(name in m and "ignored" in m for m in msgs)
+    assert _est(gateWarm=0)._ignored_seed_extras() == []

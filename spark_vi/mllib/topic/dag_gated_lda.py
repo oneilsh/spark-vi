@@ -908,7 +908,8 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         nt, prof = self.getNodeTerms(), self.getGateSeedProfile()
         out = []
         if int(self.getOrDefault("gateWarm")) <= 0:
-            for name, dflt in (("gateClock", "global"), ("gateBackgroundOpen", "start")):
+            for name, dflt in (("gateClock", "global"), ("gateBackgroundOpen", "start"),
+                               ("gateBackgroundSeedScale", 1.0)):
                 if self.getOrDefault(name) != dflt:
                     out.append(f"{name} is set but ignored: it applies only with the "
                                f"leaves-first schedule (gateWarm > 0; it is 0)")
