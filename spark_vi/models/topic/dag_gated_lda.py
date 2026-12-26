@@ -228,7 +228,8 @@ class DagGatedOnlineLDA(OnlineLDA):
 
         `background_open`: when the background block opens. "start" (default):
         from iteration 0. "after_leaves": with height 1 (at `warm`), adding no
-        round. "last": one round after the top node level, so the full gate starts
+        round when the DAG has an interior level (with only leaves, H = 0, it adds
+        one: the full gate starts at `warm`). "last": one round after the top node level, so the full gate starts
         at `warm * (max_height + 1)`. Why: the background is otherwise the only
         block every document can use from iteration 0, the always-available sink
         for words whose node blocks are not open yet; delaying it makes the open
@@ -238,7 +239,10 @@ class DagGatedOnlineLDA(OnlineLDA):
         zero statistics, no alpha-group entry. When the background opens late its
         rows are seeded from `open_seed`'s background rows (all documents' word
         counts: `gate_open_seed_counts(..., background=True)`), at the open node
-        rows' mean mass times `background_seed_scale`.
+        rows' mean mass times `background_seed_scale`. An `open_seed` whose
+        background rows are empty is refused (a ValueError) under a late background,
+        since the background would silently open unseeded; `open_seed=None` means
+        every late block, the background included, opens unseeded.
 
         The state rides global_params (`gate_iter`, `gate_open_at`), so executors see
         the round every iteration and a resumed fit continues the schedule; the
@@ -292,6 +296,13 @@ class DagGatedOnlineLDA(OnlineLDA):
             if open_seed.shape != (self.K, self.V):
                 raise ValueError(f"open_seed must be (K, V) = ({self.K}, {self.V}), "
                                  f"got {open_seed.shape}")
+            if (background_open != "start" and self.lay.n_bg
+                    and not (open_seed[:self.lay.n_bg].sum(axis=1) > 0).all()):
+                raise ValueError(
+                    f"background_open={background_open!r} opens the background late, "
+                    "but open_seed's background rows have no mass: build the seed with "
+                    "gate_open_seed_counts(..., background=True), or pass "
+                    "open_seed=None for an unseeded background")
         self._open_seed = open_seed
         if init_seed is not None:
             init_seed = np.asarray(init_seed, dtype=np.float64)
@@ -522,6 +533,9 @@ class DagGatedOnlineLDA(OnlineLDA):
                 # the document sits the round out — no CAVI over an empty simplex,
                 # zero statistics, not counted. The runner's minibatch scale stays
                 # unbiased: in the full corpus this document contributes zero too.
+                # Under default options this also catches n_bg=0 with an empty
+                # frontier, which used to run CAVI on zero topics (n_docs, the ELBO
+                # terms and, with optimize_alpha, alpha went NaN; now finite).
                 continue
             if self.random_seed is None:
                 gamma_init = np.random.gamma(

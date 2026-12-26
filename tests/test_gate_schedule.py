@@ -1,7 +1,10 @@
 """Leaves-first gate schedule (DagGatedOnlineLDA.set_gate_schedule; report
 2026-10-19-leaves-first-gate-sim): heights, the capped gate, frozen/opened/seeded
 blocks, multi-domain lambda, the driver-only seed, and the seed-count pass."""
+import json
+import pathlib
 import pickle
+import platform
 
 import numpy as np
 import pytest
@@ -298,17 +301,41 @@ def _model(domains=None, optimize=False, docs=None, tpn=1):
     return lay, m
 
 
+GOLDEN = pathlib.Path(__file__).parent / "data" / "gate_schedule_defaults_bf0e43a.json"
+
+
 @pytest.mark.parametrize("domains", [None, [8, 4]])
-def test_defaults_are_byte_identical(domains):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_defaults_are_byte_identical(domains, explicit):
+    """The default options reproduce the schedule as it was before they existed:
+    a golden fit recorded at commit bf0e43a (float.hex, so exact), single- and
+    multi-domain, with an open seed and the optimized alpha. Bit-for-bit on the
+    platform the golden was recorded on; elsewhere libm's exp/log/pow may differ
+    in the last bit, so other platforms compare to 1e-12 relative (a change in
+    behaviour moves the values by far more)."""
     from spark_vi.models.topic.gated_init import gate_open_seed_counts
+    golden = json.loads(GOLDEN.read_text())
+    want = golden["fits"]["single" if domains is None else "domains_8_4"]
+    exact = golden["platform"] == f"{platform.system()}-{platform.machine()}"
     docs = _docs()
-    hists = []
-    for kw in ({}, {"clock": "global", "background_open": "start"}):
-        lay, m = _model(domains, optimize=True, docs=docs)
-        m.set_gate_schedule(2, open_seed=gate_open_seed_counts(docs, lay, 12), **kw)
-        np.random.seed(0)
-        hists.append(_fit_rm(m, docs, 6))
-    _assert_same_fit(*hists)
+    lay, m = _model(domains, optimize=True, docs=docs)
+    kw = {"clock": "global", "background_open": "start"} if explicit else {}
+    m.set_gate_schedule(2, open_seed=gate_open_seed_counts(docs, lay, 12), **kw)
+    np.random.seed(0)
+    gp = _fit_rm(m, docs, 6)[-1]
+    lam = gp["lambda"] if isinstance(gp["lambda"], dict) else {0: gp["lambda"]}
+    got = {str(k): lam[k] for k in lam} | {"alpha": gp["alpha"]}
+    ref = {k: np.array([float.fromhex(x) for x in v]).reshape(want["lambda_shape"][k])
+           for k, v in want["lambda"].items()}
+    ref["alpha"] = np.array([float.fromhex(x) for x in want["alpha"]])
+    assert got.keys() == ref.keys()
+    for k in ref:
+        if exact:
+            assert np.array_equal(got[k], ref[k]), k
+        else:
+            np.testing.assert_allclose(got[k], ref[k], rtol=1e-12, atol=0, err_msg=k)
+    assert gp["gate_open_at"].tolist() == want["gate_open_at"]
+    assert int(gp["gate_iter"]) == want["gate_iter"]
 
 
 @pytest.mark.parametrize("domains", [None, [8, 4]])
@@ -427,16 +454,19 @@ def test_background_seeded_with_all_documents_when_it_opens_late():
         m.set_gate_schedule(2, open_seed=seed, background_open="last",
                             background_seed_scale=scale)
         hist = _fit(m, docs, 4)                 # seeded at t=3 for opening at 4
-        rows[scale] = hist[4]["lambda"][:lay.n_bg] - 0.02
-    node = hist[4]["lambda"][lay.n_bg:]
-    mass = node.sum(axis=1).mean()              # the open node rows' mean mass
-    colsum = seed[0] / seed[0].sum()
-    for k in range(lay.n_bg):
-        r = rows[1.0][k]
-        assert abs(r.sum() / mass - 1.0) < 0.15
-        ratio = r[colsum > 0] / (mass * colsum[colsum > 0])
-        assert ratio.min() > 0.6 and ratio.max() < 1.4      # jitter only
-    np.testing.assert_allclose(rows[3.0], 3.0 * rows[1.0], rtol=1e-10)
+        rows[scale] = hist[4]["lambda"][:lay.n_bg]
+        # The expected row, exactly: eta + mass * scale * corpus rate * jitter, where
+        # mass = the mean row mass of the open node rows (every node row is open by
+        # t=3 and none is reseeded then, so hist[4] holds them as the seed saw them)
+        # and the jitter is _seed_rows' deterministic Gamma(100, 1/100) draw for t=3.
+        mass = hist[4]["lambda"][lay.n_bg:].sum(axis=1).mean()
+        rate = seed[:lay.n_bg] / seed[:lay.n_bg].sum(axis=1, keepdims=True)
+        jit = np.random.default_rng((0 * 1_000_003 + 3 + 7) % (2 ** 32)).gamma(
+            100.0, 1.0 / 100.0, size=rate.shape)
+        np.testing.assert_allclose(rows[scale], 0.02 + mass * scale * rate * jit,
+                                   rtol=1e-12)
+    assert np.array_equal(seed[0], seed[1]) and (seed[0] > 0).sum() > 1
+    np.testing.assert_allclose(rows[3.0] - 0.02, 3.0 * (rows[1.0] - 0.02), rtol=1e-10)
 
 
 def test_resume_keeps_clocks_and_closed_background():
@@ -473,3 +503,17 @@ def test_invalid_options_raise():
         m.set_gate_schedule(2, background_seed_scale=0.0)
     with pytest.raises(ValueError, match="kappa"):
         m.set_gate_schedule(2, clock="block", tau0=TAU0, kappa=1.5)
+
+
+@pytest.mark.parametrize("when", ["after_leaves", "last"])
+def test_late_background_refuses_a_seed_without_background_rows(when):
+    from spark_vi.models.topic.gated_init import gate_open_seed_counts
+    docs = _docs()
+    lay, m = _model()
+    no_bg = gate_open_seed_counts(docs, lay, 12)              # background rows empty
+    with pytest.raises(ValueError, match="background rows have no mass"):
+        m.set_gate_schedule(2, open_seed=no_bg, background_open=when)
+    m.set_gate_schedule(2, open_seed=no_bg)                   # "start": no need
+    m.set_gate_schedule(2, open_seed=None, background_open=when)   # unseeded: allowed
+    m.set_gate_schedule(2, open_seed=gate_open_seed_counts(docs, lay, 12, background=True),
+                        background_open=when)
