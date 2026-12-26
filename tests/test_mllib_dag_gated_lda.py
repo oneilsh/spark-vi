@@ -844,3 +844,48 @@ def test_engine_is_validated():
     est = DagGatedLDAEstimator(engine="gpu")
     with pytest.raises(ValueError, match="engine must be one of"):
         est._fit(None)
+
+
+# --------------------------------------------------------------------------- #
+# Gate-schedule options: per-block step clock, background timing, seed scale. #
+# --------------------------------------------------------------------------- #
+
+def test_gate_clock_params_default_and_roundtrip(tmp_path, spark):
+    from spark_vi.mllib.topic.dag_gated_lda import (DagGatedLDAEstimator,
+                                                    DagGatedLDAModel)
+    est = DagGatedLDAEstimator()
+    assert est.getGateClock() == "global"
+    assert est.getGateBackgroundOpen() == "start"
+    assert est.getGateBackgroundSeedScale() == 1.0
+    est.setGateClock("block").setGateBackgroundOpen("last")
+    est.setGateBackgroundSeedScale(0.5)
+    assert (est.getGateClock(), est.getGateBackgroundOpen(),
+            est.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+    est.write().overwrite().save(str(tmp_path / "est"))
+    est2 = DagGatedLDAEstimator.load(str(tmp_path / "est"))
+    assert (est2.getGateClock(), est2.getGateBackgroundOpen(),
+            est2.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+    model = _est(gateWarm=1, gateClock="block", gateBackgroundOpen="last",
+                 gateBackgroundSeedScale=0.5, maxIter=3).fit(_df(spark))
+    model.save(str(tmp_path / "m"))
+    back = DagGatedLDAModel.load(str(tmp_path / "m"))
+    assert (back.getGateClock(), back.getGateBackgroundOpen(),
+            back.getGateBackgroundSeedScale()) == ("block", "last", 0.5)
+
+
+def test_gate_options_are_fit_identity():
+    from spark_vi.mllib.topic.dag_gated_lda import _FIT_IDENTITY_PARAMS
+    for name in ("gateClock", "gateBackgroundOpen", "gateBackgroundSeedScale"):
+        assert name in _FIT_IDENTITY_PARAMS
+
+
+def test_gate_options_reach_the_engine(spark):
+    base = _est(gateWarm=1, gateSeedLeaves=True, maxIter=4).fit(_df(spark, n=60))
+    opt = _est(gateWarm=1, gateSeedLeaves=True, maxIter=4, gateClock="block",
+               gateBackgroundOpen="last").fit(_df(spark, n=60))
+    gb = int(base.result.global_params["gate_iter"])
+    assert gb == 4 and int(opt.result.global_params["gate_iter"]) == 4
+    # "last" adds one gate level: the full gate arrives one warm period later.
+    h_base = int(np.asarray(base.result.global_params["gate_open_at"]).max())
+    h_opt = int(np.asarray(opt.result.global_params["gate_open_at"]).max())
+    assert h_opt == h_base + 1

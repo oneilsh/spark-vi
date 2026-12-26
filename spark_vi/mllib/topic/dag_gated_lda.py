@@ -99,7 +99,8 @@ _ETA_KEY = "topic_concentration"    # the fit's resolved eta (one value, or per 
 _FIT_KEY = "fit_identity"
 _FIT_IDENTITY_PARAMS = ("docConcentration", "optimizeDocConcentration", "gateWarm",
                         "gateOpenSeed", "gateSeedMode", "gateSeedLeaves", "nodeTerms",
-                        "gateSeedProfile")
+                        "gateSeedProfile", "gateClock", "gateBackgroundOpen",
+                        "gateBackgroundSeedScale")
 
 
 def _row_to_gated_document(row, features_cols, domain_sizes, frontier_fn,
@@ -397,6 +398,29 @@ class _DagGatedLDAParams(HasFeaturesCol, HasMaxIter, HasSeed, _PersistenceParams
         "random init). Default False; the recommended preset uses True.",
         typeConverter=TypeConverters.toBoolean,
     )
+    gateClock = Param(
+        Params._dummy(), "gateClock",
+        "with gateWarm > 0: 'global' steps every block on the one iteration clock; "
+        "'block' starts each block's step-size decay at the iteration it opens, so a "
+        "late block is not frozen by a decay it never used (uses learningOffset and "
+        "learningDecay). Default 'global'.",
+        typeConverter=TypeConverters.toString,
+    )
+    gateBackgroundOpen = Param(
+        Params._dummy(), "gateBackgroundOpen",
+        "with gateWarm > 0: when the background topics open: 'start' (iteration 0), "
+        "'after_leaves' (with the first non-leaf level) or 'last' (one level after "
+        "the top), so the background can take the shared signal the specific blocks "
+        "have already claimed. Default 'start'.",
+        typeConverter=TypeConverters.toString,
+    )
+    gateBackgroundSeedScale = Param(
+        Params._dummy(), "gateBackgroundSeedScale",
+        "with gateWarm > 0 and a late gateBackgroundOpen: the factor on the "
+        "background's open-time seed counts (all documents' term counts), so the "
+        "seed can be made a weaker or stronger prior than the data. Default 1.0.",
+        typeConverter=TypeConverters.toFloat,
+    )
     featuresCols = Param(
         Params._dummy(), "featuresCols",
         "ordered list of per-domain vector columns. When set, each row's per-domain "
@@ -567,7 +591,8 @@ _PLAIN_PARAMS = (
     "learningDecay", "subsamplingRate", "docConcentration", "topicConcentration",
     "optimizeDocConcentration", "gammaShape", "caviMaxIter", "caviTol", "labelsCol",
     "minDocsPerNode", "unknownLabels", "gateNBg", "gateTpn", "gateWarm",
-    "gateOpenSeed", "gateSeedMode", "gateSeedLeaves", "featuresCols", "engine",
+    "gateOpenSeed", "gateSeedMode", "gateSeedLeaves", "gateClock",
+    "gateBackgroundOpen", "gateBackgroundSeedScale", "featuresCols", "engine",
     "localProcesses",
 )
 
@@ -610,6 +635,7 @@ _DAG_GATED_LDA_DEFAULTS = dict(
     dagEdges="", labelsCol="labels", minDocsPerNode=1, unknownLabels="error",
     gateNBg=10, gateTpn=1,
     gateWarm=0, gateOpenSeed=True, gateSeedMode="balanced", gateSeedLeaves=False,
+    gateClock="global", gateBackgroundOpen="start", gateBackgroundSeedScale=1.0,
     featuresCols=[], vocabularies="", nodeTerms="", gateSeedProfile="",
     engine="spark", localProcesses=0,
     # docConcentration / topicConcentration / seed: no default (isSet; unset = 1/K,
@@ -787,6 +813,9 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         gateOpenSeed: bool = True,
         gateSeedMode: str = "balanced",
         gateSeedLeaves: bool = False,
+        gateClock: str = "global",
+        gateBackgroundOpen: str = "start",
+        gateBackgroundSeedScale: float = 1.0,
         featuresCols: list[str] | None = None,
         vocabularies=None,
         nodeTerms=None,
@@ -879,6 +908,10 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
         nt, prof = self.getNodeTerms(), self.getGateSeedProfile()
         out = []
         if int(self.getOrDefault("gateWarm")) <= 0:
+            for name, dflt in (("gateClock", "global"), ("gateBackgroundOpen", "start")):
+                if self.getOrDefault(name) != dflt:
+                    out.append(f"{name} is set but ignored: it applies only with the "
+                               f"leaves-first schedule (gateWarm > 0; it is 0)")
             for name, v in (("nodeTerms", nt), ("gateSeedProfile", prof)):
                 if v:
                     out.append(f"{name} is set but ignored: seeds apply only with the "
@@ -959,7 +992,8 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
             from spark_vi.models.topic.gated_init import leaves_first_seeds
             seed, init = leaves_first_seeds(
                 docs, lay, vocab_size, mode=mode,
-                own_idx=(own if mode == "balanced" else None), leaves=leaves)
+                own_idx=(own if mode == "balanced" else None), leaves=leaves,
+                background=str(self.getOrDefault("gateBackgroundOpen")) != "start")
         n_leaf = n_late = 0
         if prof:
             if init is None:
@@ -1209,7 +1243,14 @@ class DagGatedLDAEstimator(_DagGatedLDAParams, Estimator, DriverParamsWritable):
                     print(f"{_LOG} seed extras: {extras}", flush=True)
                 open_seed, init_seed, summary = self._gate_seeds(
                     docs, lay, vocab_size, bounds, own, prof)
-                engine.set_gate_schedule(gw, open_seed=open_seed, init_seed=init_seed)
+                engine.set_gate_schedule(
+                    gw, open_seed=open_seed, init_seed=init_seed,
+                    clock=str(self.getOrDefault("gateClock")),
+                    background_open=str(self.getOrDefault("gateBackgroundOpen")),
+                    tau0=float(self.getOrDefault("learningOffset")),
+                    kappa=float(self.getOrDefault("learningDecay")),
+                    background_seed_scale=float(
+                        self.getOrDefault("gateBackgroundSeedScale")))
                 print(f"{_LOG} leaves-first gate: {gw} iters/level over "
                       f"heights 0..{engine._gate_H} (full gate from iter "
                       f"{gw * engine._gate_H}); {summary}", flush=True)
