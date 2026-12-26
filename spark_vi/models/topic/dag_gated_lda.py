@@ -254,7 +254,8 @@ class DagGatedOnlineLDA(OnlineLDA):
         rows, near-flat. "corpus" (experimental): each background row starts at the
         corpus average, `init_seed`'s background row (all documents' word counts:
         `leaves_first_seeds(..., background_init=True)`) normalized and scaled to the
-        mean row mass of the leaf rows just seeded from `init_seed`, times the
+        mean row mass of the leaf rows (seeded or not; a seeded leaf takes the random
+        rows' mass, so the scale is the same either way), times the
         engine's usual independent Gamma(100, 1/100) jitter per entry (the
         `_seed_rows` rule, its own jitter stream). The jitter is what separates the
         background rows, as with "random"; only their mean moves. Why: a leaf starts
@@ -322,8 +323,8 @@ class DagGatedOnlineLDA(OnlineLDA):
                 if init_seed is None:
                     raise ValueError(
                         "background_init='corpus' needs an init_seed whose background "
-                        "rows hold all documents' word counts (and which seeds the leaf "
-                        "rows it takes its mass from): build it with "
+                        "rows hold all documents' word counts (scaled to the mean row "
+                        "mass of the leaf rows, seeded or not): build it with "
                         "leaves_first_seeds(..., background_init=True)")
                 if not (init_seed[:self.lay.n_bg].sum(axis=1) > 0).all():
                     raise ValueError(

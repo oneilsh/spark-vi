@@ -41,8 +41,8 @@ change is listed here.
   the usual per-entry jitter, so a leaf cannot claim the common words before the
   background learns them (shim Param `gateBackgroundInit`).
   A document with no open topic in a round sits it out (no CAVI, zero statistics, no
-  alpha group). The MLlib shim's `DagGatedLDA` gains `gateClock`
-  and `gateBackgroundOpen` (fit-identity Params, passed
+  alpha group). The MLlib shim's `DagGatedLDA` gains `gateClock`,
+  `gateBackgroundOpen` and `gateBackgroundInit` (fit-identity Params, passed
   through with `tau0 = learningOffset`, `kappa = learningDecay`). The defaults
   (`clock="global"`, `background_open="start"`) are byte-identical to
   before, with one exception, for `n_bg=0`: documents with no allowed topic (an empty

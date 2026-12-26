@@ -126,7 +126,9 @@ def leaves_first_seeds(docs, lay, V: int, *, mode: str = "subtree",
     With `background_init`, `init_seed`'s background rows hold all documents' word
     counts (`all_documents_counts`' row), the iteration-0 corpus-average background
     of `set_gate_schedule(background_init="corpus")`; without `leaves` the returned
-    `init_seed` then holds only those rows. The row comes from the same pass (the
+    `init_seed` then holds only those rows; the engine still scales the background
+    to the mean row mass of the leaf rows (seeded or not; a seeded leaf takes the
+    random rows' mass, so the scale is the same either way). The row comes from the same pass (the
     pass's all-documents accumulator, `background=True`), so it costs no extra pass
     over the documents; `open_seed`'s background rows stay as `background` sets them.
     `docs`: an RDD or an in-memory iterable, as in `gate_open_seed_counts`."""
